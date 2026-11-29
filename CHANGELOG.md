@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.5](https://github.com/mateonunez/pitwall/compare/v0.2.4...v0.2.5) (2026-11-29)
+
+
+### Features
+
+* simplify dashboard navigation ([9415184](https://github.com/mateonunez/pitwall/commit/9415184b90b529015645bf3bcd3a4825f54b2de7))
+
+
+### Bug Fixes
+
+* stabilize Automanaged workspace routing ([590407e](https://github.com/mateonunez/pitwall/commit/590407e482bae25bc8b7d7c55439dc8ed1b13ec7))
+
 ## [0.2.4](https://github.com/mateonunez/pitwall/compare/v0.2.3...v0.2.4) (2026-11-28)
 
 
