@@ -47,13 +47,14 @@ EOF
 }
 
 # One row per lane (a pane running an agent), tab-separated, ordered by what needs you:
-# rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite pending-handoff managed labels draft. A window with several panes names them window.N.
+# rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite pending-handoff managed labels draft activity accent deferred-route. A window with several panes names them window.N.
 lanes() (
   workspace=${1:-} roots=${2:-}
   if [ -n "$workspace" ]; then set -- -s -t "=$workspace"; else set -- -a; fi
   fmt=$(tmux show -gqv @pitwall-state-fmt)
   [ -n "$fmt" ] || { echo "pitwall: not loaded in this tmux server (run pitwall.tmux)" >&2; exit 1; }
-  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{==:#{@pitwall_handoff_recipient},#{pane_pid}:#{@pitwall_session}},#{?#{@pitwall_handoff},#{@pitwall_handoff},-},-}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}") || exit 1
+  activity="#{?#{==:#{@pitwall_automanaged},on},#{?$ACTIVITY_MONITOR,Monitoring ,}#{?$ACTIVITY_FAILED,Failed,},}"
+  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{==:#{@pitwall_handoff_recipient},#{pane_pid}:#{@pitwall_session}},#{?#{@pitwall_handoff},#{@pitwall_handoff},-},-}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}$TAB$activity$TAB#{E:@pitwall-workspace-accent}$TAB$ROUTE_DEFERRED") || exit 1
   printf '%s\n' "$rows" |
     PITWALL_LIST_WORKSPACE="$workspace" PITWALL_LIST_ROOTS="$roots" PITWALL_LABELS="$STATE/labels" awk -F '\t' '
       BEGIN { OFS = "\t"; split("asking done working idle gone", o, " "); for (i in o) rank[o[i]] = i
@@ -120,10 +121,11 @@ cmd_ls() {
     {
       t = $8
       ref = scoped ? $5 : "@" NR
+      activity = $20; sub(/ $/, "", activity)
       if (json == "--json")
-        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14))
+        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false")
       else
-        printf "%-3s %-22s %-8s %4s  %-7s %s\n", ref, $3 "/" $4, $2, age($6), $7, ($2 == "asking" && $13 != "" ? $13 "  " $14 : t)
+        printf "%-3s %-22s %-8s %4s  %-7s %s%s\n", ref, $3 "/" $4, $2, age($6), $7, (activity == "" ? "" : "[" activity "] "), ($2 == "asking" && $13 != "" ? $13 "  " $14 : t)
     }
     END { if (json == "--json") print (NR ? "\n]" : "[]") }'
 }
@@ -250,7 +252,7 @@ cmd_quota() {
 # Each workspace with its windows and its lanes by state: name attached windows asking done working idle.
 workspaces() {
   counts=$(lanes 2>/dev/null | awk -F '\t' '{ n[$3 FS $2]++ } END { for (k in n) print k FS n[k] }')
-  tmux list-sessions -F "#{session_name}$TAB#{session_attached}$TAB$WORKSPACE_WINDOWS" | while IFS="$TAB" read -r name attached windows; do
+  list_workspaces "${1:-1}" "#{session_name}$TAB#{session_attached}$TAB$WORKSPACE_WINDOWS" | while IFS="$TAB" read -r name attached windows; do
     printf '%s\n' "$counts" | awk -F '\t' -v s="$name" -v a="$attached" -v w="$windows" -v OFS='\t' '
       $1 == s { c[$2] = $3 } END { print s, a, w, c["asking"] + 0, c["done"] + 0, c["working"] + 0, c["idle"] + c["gone"] + 0 }'
   done
@@ -314,7 +316,7 @@ cmd_move() {
 cmd_ws() {
   case ${1:-ls} in
     ls)
-      workspaces | awk -F '\t' '{
+      workspaces "$WORKSPACE_VISIBLE" | awk -F '\t' '{
         lanes = ""
         if ($4) lanes = lanes "◆" $4 " "; if ($5) lanes = lanes "✓" $5 " "; if ($6) lanes = lanes "⠙" $6 " "; if ($7) lanes = lanes "○" $7 " "
         printf "%s %-18s %2d window%s  %s\n", ($2 > 0 ? "●" : " "), $1, $3, ($3 == 1 ? " " : "s"), lanes }'
@@ -344,6 +346,7 @@ cmd_ws() {
       tmux kill-session -t "=$ws" && { feature_use workspace-close; echo "closed $ws"; }
       ;;
     _rows) workspaces ;;
+    _names) list_workspaces "$WORKSPACE_VISIBLE" "#{?$WORKSPACE_BUCKET,$WORKSPACE_BUCKET,-}$TAB#{session_name}" ;;
     *) echo "usage: pitwall ws [ls] | new <name> [dir] | go <name> | rename <old> <new> | close <name> [--force]" >&2; exit 1 ;;
   esac
 }
@@ -863,7 +866,16 @@ cmd_install() {
   for target in claude:"$HOME/.claude/settings.json" codex:"$HOME/.codex/hooks.json"; do
     harness=${target%%:*}
     file=${target#*:}
-    python3 -I - "$file" "$HOOK" "$harness" "$write" "$EVENTS" <<'EOF'
+    events=$EVENTS
+    if [ "$harness" = claude ]; then
+      claude_version=$(claude --version 2>/dev/null) || claude_version=''
+      claude_version=${claude_version%% *}
+      case $claude_version in
+        '' | *[!0-9.]*) ;;
+        *) if vge "$claude_version" 2.1.78; then events="$events StopFailure"; fi ;;
+      esac
+    fi
+    python3 -I - "$file" "$HOOK" "$harness" "$write" "$events" <<'EOF'
 import json, os, shutil, sys
 path, hook, harness, write, events = sys.argv[1:]
 data = {}

@@ -15,6 +15,8 @@ The words pitwall uses, and only those.
 - **Automanaged**: the feature preview that automatically moves agent-only windows into shared workspaces according to their most urgent lane.
 - **Label**: a tag on an agent session that can be searched and used to select lanes.
 - **Draft**: unsent input in a recognized agent prompt. Automanaged moves its tab to the Draft workspace after you leave it.
+- **Monitoring**: at least one background watcher in Claude's latest task snapshot. Automanaged groups passive monitoring into a workspace. The lane keeps its unread mark and other state.
+- **Failed**: a turn that Claude ended with an API error. It is unread until someone visits the lane and remains visible until a new turn begins.
 - **Search**: what you type in the dashboard; every word must appear in a lane, a workspace, an action, a command or a plugin row included in the main search. Words that start an action's name (`rename`, `diff`, `move`) and words that find a lane suggest that action on that lane. With a leading `/`, the text searched in the lanes' recent output.
 - **Selection**: a set of lanes, kept as pane ids so it survives re-sorting. Actions apply to it when it is not empty, else to the lane under the cursor, and say which.
 - **Favorite**: a lane you starred. It stays at the top of Lanes across state changes, workspace moves and dashboard openings.

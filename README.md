@@ -92,6 +92,7 @@ Any agent with hooks can report. Have each hook run `bin/pitwall-hook <Event> <a
 | `UserPromptSubmit` · `PreToolUse` · `PostToolUse` | working |
 | `PermissionRequest` | asking |
 | `Stop` | done (or idle, if you are looking at it) |
+| Claude's `StopFailure` | ends the turn and marks it as failed |
 | Claude's `Notification` with `idle_prompt` | settles a lane still marked working after its turn |
 | Codex's `Interrupt` | idle |
 | `SessionEnd` | gone |
@@ -134,13 +135,15 @@ Open **Settings** from Lanes with Tab or type `settings`. Choose a category or t
 
 ### Feature Preview · Automanaged
 
-Turn on **Automanaged** in Settings to sort agent tabs, including ones opened later. Pitwall creates **working**, **needs-you**, **review**, **draft** and **idle** right away and keeps them available when empty. The most urgent lane sets the destination for its whole tab. Quiet tabs move through Review and reach Idle after 15 minutes without activity. Change **Idle timeout (seconds)** in Feature Preview. Enter 0 to move quiet tabs immediately. Unread completions stay in Review until you visit them.
+Turn on **Automanaged** in Settings to sort agent tabs, including ones opened later. Pitwall creates **needs-you**, **working**, **monitoring**, **review**, **draft** and **idle**. Each managed workspace appears in the tab strip, workspace list, and workspace cycling while it has a tab. Quiet tabs move through Review and reach Idle after 15 minutes without activity. Change **Idle timeout (seconds)** in Feature Preview. Enter 0 to move quiet tabs immediately.
+
+A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. Unread results stay in Inbox even if a higher-priority signal places the tab elsewhere. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
 
 The tab you are using moves after you leave it. Tabs with a shell pane or links to several workspaces stay in place. The project's recipe and restore records keep their workspace of origin. After a tmux restart, restored agent tabs are sorted again while the preview is on. Turning the preview off pauses routing and keeps tabs where they are.
 
-- **Labels** appear as chips. In a lane's actions, `l` adds a label and `L` removes one. Labels follow the agent session across moves and restores. Type `label:qa state:asking` to filter lanes or `select label:qa` to mark all matches. Label actions apply to the selection when it exists.
+- **Labels** appear in the selected lane's details. In a lane's actions, `l` adds a label and `L` removes one. Labels follow the agent session across moves and restores. Type `label:qa state:asking` to filter lanes or `select label:qa` to mark all matches. Label actions apply to the selection when it exists.
 - **Draft** holds quiet tabs with unsent input in a recognized Codex, Claude Code or Hermes prompt. Type normally in the agent. When you leave the tab, Pitwall checks the visible prompt near its cursor and stores only a marker. The draft stays in the agent. Find it under **Drafts** in the dashboard or search `draft`.
-- **Workspace tabs.** The Tabs layout puts Needs you first when it has a pending request, followed by Working, Draft, Review and Idle. Working keeps its tabs visible while you visit other workspaces. The stock `prefix (` and `prefix )` shortcuts follow the same order in Automanaged. Find an empty Needs you by typing its name in Lanes. Each workspace has an accent on its pill, window underlines and active tab. Set each colour in **Settings → Colours**. **Draft colour** also colours the Drafts section and badges in the dashboard.
+- **Workspace tabs.** The Tabs layout, dashboard and workspace cycling use the same priority. The dashboard keeps a workspace summary above the lanes. Type `workspaces` to open the full workspace list. Tabs that are working stay visible while you visit other workspaces. On tmux 3.4 or later with the default status mouse binding, click a pinned tab to open it directly. The stock `prefix (` and `prefix )` shortcuts cycle workspaces. The selected tab and dashboard row use their workspace accent. Set each colour in **Settings → Colours**. The dashboard also shows where a visible tab will move after you leave it.
 
 ## A workspace from a small file
 
@@ -296,10 +299,11 @@ Set these in your tmux config before the plugin line. Preferences saved in Setti
 | `@pitwall-codexbar` | the CLI inside CodexBar.app | Path to `CodexBarCLI` |
 | `@pitwall-urgent-after` | `600` | Seconds of asking before a lane turns red; `0` turns it off |
 | `@pitwall-idle-after` | `900` | Seconds of inactivity before a quiet tab moves to Idle in Automanaged |
-| `@pitwall-color-draft` | `#1e3a5f` | Background of the Draft badge and workspace tab |
+| `@pitwall-color-draft` | `#1e3a5f` | Accent of the Draft workspace and dashboard section |
 | `@pitwall-color-working` | `#1c4d42` | Working workspace accent |
 | `@pitwall-color-needs-you` | `#684217` | Needs you workspace accent |
 | `@pitwall-color-review` | `#493762` | Review workspace accent |
+| `@pitwall-color-monitoring` | `#24475d` | Monitoring workspace accent |
 | `@pitwall-color-idle` | `#363e4a` | Idle workspace accent |
 | `@pitwall-toast` | `on` | A short message when a lane starts asking (with its question) or finishes |
 | `@pitwall-rename` | `on` | Name agent windows after their folder |
