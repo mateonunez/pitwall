@@ -49,8 +49,8 @@ tmux set-hook -gw 'pane-title-changed[79]' "
   }"
 
 S='#{E:@pitwall-state-fmt}'
-# A window shows its most urgent pane: asking, then done, working, idle, gone.
-tmux set -g @pitwall-window-fmt "#{?#{m:*asking*,#{P:$S }},asking,#{?#{m:*done*,#{P:$S }},done,#{?#{m:*working*,#{P:$S }},working,#{?#{m:*idle*,#{P:$S }},idle,#{?#{m:*gone*,#{P:$S }},gone,}}}}}"
+# Active work keeps a split tab in Working. Unread completions remain on their panes.
+tmux set -g @pitwall-window-fmt "#{?#{m:*asking*,#{P:$S }},asking,#{?#{m:*working*,#{P:$S }},working,#{?#{m:*done*,#{P:$S }},done,#{?#{m:*idle*,#{P:$S }},idle,#{?#{m:*gone*,#{P:$S }},gone,}}}}}"
 W='#{E:@pitwall-window-fmt}'
 # Resolve each managed workspace colour once. Text uses the higher-contrast of black and white.
 workspace_colours() {
@@ -75,23 +75,23 @@ workspace_colours() {
 }
 workspace_colours
 AUTO_ON='#{==:#{@pitwall_automanaged},on}'
+tmux set -g @pitwall-workspace-accent "#{?$AUTO_ON,$bg_format,}"
 WORKING_GROUP="#{&&:$AUTO_ON,#{==:#{@pitwall_managed_bucket},working}}"
 TMUX_VERSION=$(tmux display -p '#{version}')
 groups='' workspace_order=''
 for bucket in $MANAGED_BUCKETS; do
-  show_group="#{==:#{@pitwall_managed_bucket},$bucket}"
-  [ "$bucket" != needs-you ] || show_group="#{&&:$show_group,$WORKSPACE_WINDOWS}"
+  show_group="#{&&:#{==:#{@pitwall_managed_bucket},$bucket},$WORKSPACE_VISIBLE}"
   groups="$groups#{S:#{?$show_group,#{E:@pitwall-tabs-session},}}"
   workspace_order="$workspace_order#{S:#{?$show_group,#{session_id} ,}}"
 done
-not_managed='#{?#{m/r:^(needs-you|working|draft|review|idle)$,#{@pitwall_managed_bucket}},0,1}'
+not_managed="#{?#{m/r:^($(printf '%s' "$MANAGED_BUCKETS" | tr ' ' '|'))\$,#{@pitwall_managed_bucket}},0,1}"
 tmux set -g @pitwall-workspace-order "$workspace_order#{S:#{?$not_managed,#{session_id} ,}}"
 HAS_DRAFT="#{&&:$AUTO_ON,#{&&:#{==:$W,idle},$DRAFT_TABS}}"
 DRAFT_IN_GROUP="#{&&:$HAS_DRAFT,#{&&:#{==:#{@pitwall-layout},tabs},#{==:#{@pitwall_managed_bucket},draft}}}"
-DRAFT_LABEL="#{?$DRAFT_IN_GROUP,0,$HAS_DRAFT}"
-DRAFT_CHIP="#{?$DRAFT_LABEL,#{E:@pitwall-draft-chip},}"
-glyph() { # $1 asking style, $2 done style, $3 gone style, $4 draft label
-  printf '%s' "#{?$DRAFT_IN_GROUP,,#{?#{==:$W,asking},$1◆ ,#{?#{==:$W,done},$2✓ ,#{?#{==:$W,working},#{?#{@pitwall_spin},#{@pitwall_spin},⠙} ,#{?#{==:$W,idle},○ ,#{?#{==:$W,gone},$3✗ ,}}}}}}${4:-$DRAFT_CHIP}"
+DRAFT_CHIP="#{?#{&&:#{!=:#{@pitwall-layout},tabs},$HAS_DRAFT},#{E:@pitwall-draft-chip},}"
+FAILED_TAB_UNREAD="#{&&:$AUTO_ON,$WINDOW_FAILED}"
+glyph() { # $1 asking style, $2 done style, $3 gone style
+  printf '%s' "#{?$DRAFT_IN_GROUP,,#{?#{==:$W,asking},$1◆ ,#{?#{==:$W,done},#{?$FAILED_TAB_UNREAD,$3✗ ,$2✓ },#{?#{==:$W,working},#{?#{@pitwall_spin},#{@pitwall_spin},⠙} ,#{?#{==:$W,idle},○ ,#{?#{==:$W,gone},$3✗ ,}}}}}}$DRAFT_CHIP"
 }
 # The colour also carries to the window name that follows; the current window keeps its own style.
 # A lane asking for longer than @pitwall-urgent-after turns its window's ◆ red. (Built in single quotes: the shell
@@ -102,8 +102,10 @@ tmux set -g @pitwall-glyph "$(glyph "$ASKING" "#[fg=$DONE bold]" "#[fg=$GONE]")"
 tmux set -g @pitwall-glyph-plain "$(glyph '' '' '')"
 # Right side: other workspaces with a lane that needs you, this workspace's lanes that do, lanes waiting to be
 # restored after a crash, the plugins' pieces (OpenTimeline's Needs you), then the usage limits.
-OTHERS="#{S:#{?#{!=:#{session_name},#{client_session}},#{?#{m:*asking*,#{W:#{P:$S }}},#[fg=$ASK bold]◆ #{session_name}#[nobold]  ,#{?#{m:*done*,#{W:#{P:$S }}},#[fg=$DONE]✓ #{session_name}  ,}},}}"
-tmux set -g @pitwall-summary "$OTHERS#{W:#{P:#{?#{==:$S,asking},#[fg=$ASK bold]◆ ,}#{?#{==:$S,done},#[fg=$DONE bold]✓ ,}}}#[nobold]#{?#{&&:#{@pitwall_restorable},#{!=:#{@pitwall_restorable},0}},#[fg=$ASK]↺ #{@pitwall_restorable}  ,}#{E:@pitwall-segments}#{?#{@pitwall_quota},#{@pitwall_quota}  ,}"
+OTHER_OUTCOME="#{?#{m:*x*,#{W:#{?$FAILED_TAB_UNREAD,x,}}},#[fg=$GONE]✗ #{session_name}  ,#{?#{m:*done*,#{W:#{P:$S }}},#[fg=$DONE]✓ #{session_name}  ,}}"
+OTHERS="#{S:#{?#{!=:#{session_name},#{client_session}},#{?#{m:*asking*,#{W:#{P:$S }}},#[fg=$ASK bold]◆ #{session_name}#[nobold]  ,$OTHER_OUTCOME},}}"
+UNREAD_MARK="#{?#{&&:$AUTO_ON,$FAILED_UNREAD},#[fg=$GONE bold]✗ ,#[fg=$DONE bold]✓ }"
+tmux set -g @pitwall-summary "$OTHERS#{W:#{P:#{?#{==:$S,asking},#[fg=$ASK bold]◆ ,}#{?#{==:$S,done},$UNREAD_MARK,}}}#[nobold]#{?#{&&:#{@pitwall_restorable},#{!=:#{@pitwall_restorable},0}},#[fg=$ASK]↺ #{@pitwall_restorable}  ,}#{E:@pitwall-segments}#{?#{@pitwall_quota},#{@pitwall_quota}  ,}"
 
 # Put the glyph before the window name in whatever format the theme already has.
 inject() { # $1 option, $2 glyph option
@@ -127,44 +129,56 @@ case $r in *@pitwall-summary*) ;; *) tmux set -g status-right "#{E:@pitwall-summ
 # that touch the bottom: usage limits on the left, the machine and the clock on the right (bin/pitwall-sys).
 # Formats live in options; status-format[0] and pane-border-format only point at them, so switching back can
 # tell what pitwall set and undo exactly that.
-if [ "$(opt @pitwall-layout inline)" = tabs ]; then
+status_layout=$(opt @pitwall-layout inline)
+status_mouse=$(tmux list-keys -T root 2>/dev/null | awk '$4 == "MouseDown1Status" { sub(/^bind-key +-T +root +MouseDown1Status +/, ""); print; exit }')
+native_status_mouse=''
+case $status_mouse in
+  'select-window -t =' | 'select-window -t=' | *'m/r:^pw@'*'select-window -t'*) native_status_mouse=select-window ;;
+  'switch-client -t =' | 'switch-client -t=' | *'m/r:^pw@'*) native_status_mouse=switch-client ;;
+esac
+if [ "$status_layout" = tabs ]; then
   STRIP=$(opt @pitwall-color-strip '#111111') TABBG=$(opt @pitwall-color-tab '#2a2a2a') PILL=$(opt @pitwall-color-pill '#1f1f1f')
   MUTED='#9ca3af' DIM='#6b7280' TEXT='#f3f4f6' DARK='#0a0a0a' SEP='#4b5563'
   if [ "$(opt @pitwall-tab-caps on)" = on ]; then L='' R=''; else L=' ' R=' '; fi # Nerd Font half circles
-  count() { printf '%s' "#{n:#{W:#{P:#{?#{==:$S,$1},x,}}}}"; }
-  A=$(count asking) D=$(count done) K=$(count working)
-  tmux set -g @pitwall-tabs-workspace-bg "#{?$AUTO_ON,$bg_format,}" \
-    \; set -g @pitwall-tabs-workspace-fg "#{?$AUTO_ON,$fg_format,}"
-  workspace_bg='#{E:@pitwall-tabs-workspace-bg}' workspace_fg='#{E:@pitwall-tabs-workspace-fg}'
+  count() { printf '%s' "#{n:#{W:#{P:#{?$1,x,}}}}"; }
+  A=$(count "#{==:$S,asking}") K=$(count "#{==:$S,working}")
+  D=$(count "#{&&:#{==:$S,done},#{?#{&&:$AUTO_ON,$ACTIVITY_FAILED},0,1}}") F=$(count "#{&&:$AUTO_ON,$FAILED_UNREAD}")
+  M="#{?#{==:#{@pitwall_managed_bucket},monitoring},$WORKSPACE_WINDOWS,0}"
+  tmux set -g @pitwall-tabs-workspace-fg "#{?$AUTO_ON,$fg_format,}"
+  workspace_bg='#{E:@pitwall-workspace-accent}' workspace_fg='#{E:@pitwall-tabs-workspace-fg}'
   here_bg="#{?$workspace_bg,$workspace_bg,$ASK}" here_fg="#{?$workspace_fg,$workspace_fg,$DARK}"
   away_bg="#{?$workspace_bg,$workspace_bg,$PILL}" away_fg="#{?$workspace_fg,$workspace_fg,$DIM}"
-  tab_bg="#{?$HAS_DRAFT,#{@pitwall_draft_bg},#{?$workspace_bg,$workspace_bg,$TABBG}}"
-  tab_fg="#{?$HAS_DRAFT,#{@pitwall_draft_fg},#{?$workspace_fg,$workspace_fg,$TEXT}}"
+  tab_bg="#{?$workspace_bg,$workspace_bg,#{?$HAS_DRAFT,#{@pitwall_draft_bg},$TABBG}}"
+  tab_fg="#{?$workspace_fg,$workspace_fg,#{?$HAS_DRAFT,#{@pitwall_draft_fg},$TEXT}}"
   tab_number="#{?#{||:$HAS_DRAFT,$workspace_bg},$tab_fg,$ASK}"
-  draft_glyph=$(glyph '' '' '' "#{?$DRAFT_LABEL,Draft ,}")
   managed_glyph=$(glyph "$URGENT" '' '')
   tmux set -g @pitwall-tabs-managed-glyph "$managed_glyph"
-  tab_glyph="#{?$HAS_DRAFT,$draft_glyph,#{?$workspace_bg,#{E:@pitwall-tabs-managed-glyph},#{E:@pitwall-glyph}}}"
+  tab_glyph="#{?$workspace_bg,#{E:@pitwall-tabs-managed-glyph},#{E:@pitwall-glyph}}"
   away_ask="#{?$workspace_fg,$workspace_fg,$ASK}" away_done="#{?$workspace_fg,$workspace_fg,$DONE}"
   away_work="#{?$workspace_fg,$workspace_fg,$MUTED}"
-  # Room per tab: what the pills leave, shared by the windows, between 6 and 24 cells.
-  X='#{e|-:#{e|/:#{e|-:#{client_width},#{e|*:#{server_sessions},16}},#{session_windows}},7}'
+  # Never count visible groups inside a tab format: tmux 3.7c reuses the outer window loop's array.
+  X='#{e|-:#{e|/:#{e|-:#{client_width},#{e|*:#{server_sessions},12}},#{session_windows}},7}'
   tmux set -g @pitwall-tab-width "#{?#{e|<:$X,6},6,#{?#{e|>:$X,24},24,$X}}"
   NAME='#{=/#{E:@pitwall-tab-width}/…:window_name}'
-  # Adjacent segments of the same managed colour share an edge while retaining separate mouse targets.
-  join="#{&&:$workspace_bg,#{&&:#{window_start_flag},#{==:$here_bg,$tab_bg}}}"
   tab_open="#[fg=$tab_bg bg=$STRIP nounderscore]$L"
   tab_close="#[fg=$tab_bg bg=$STRIP nobold nounderscore]$R"
   normal_off="#[fg=$DIM bg=$STRIP underscore us=$here_bg] #{window_index} #{E:@pitwall-glyph}#[fg=$MUTED nobold]$NAME "
-  draft_off="$tab_open#[fg=$tab_fg bg=$tab_bg nobold]#{window_index} $draft_glyph$NAME$tab_close"
-  TAB_OFF="#[range=window|#{window_index}]#{?$HAS_DRAFT,$draft_off,$normal_off}#[norange]"
-  TAB_ON="#[range=window|#{window_index}]#{?$join,,$tab_open}#[fg=$tab_number bg=$tab_bg bold underscore us=$tab_number]#{window_index} #[fg=$tab_fg nobold]$tab_glyph#[fg=$tab_fg bold]$NAME$tab_close#[norange]"
+  TAB_OFF="#[range=window|#{window_index}]$normal_off#[norange]"
+  TAB_ON="#[range=window|#{window_index}]$tab_open#[fg=$tab_number bg=$tab_bg bold underscore us=$tab_fg]#{window_index} #[fg=$tab_fg nobold]$tab_glyph#[fg=$tab_fg bold]$NAME$tab_close#[norange]"
   tmux set -g @pitwall-tabs-window "$TAB_OFF" \; set -g @pitwall-tabs-current "$TAB_ON"
-  group_close="#{?#{?$EMPTY_WINDOW,0,$join},#[bg=$here_bg] ,#[fg=$here_bg bg=$STRIP nobold]$R}"
-  HERE="#[range=session|#{session_id}]#[fg=$here_bg bg=$STRIP]$L#[fg=$here_fg bg=$here_bg bold]#{session_name}$group_close#[norange]#{W:#{?$EMPTY_WINDOW,,#{E:@pitwall-tabs-window}},#{?$EMPTY_WINDOW,,#{E:@pitwall-tabs-current}}}#[nounderscore bg=$STRIP]   "
-  AWAY="#[range=session|#{session_id}]#[fg=$away_bg bg=$STRIP]$L#[fg=$away_fg bg=$away_bg]#{session_name}#{?$A, #[fg=$away_ask bold]◆$A#[nobold],}#{?$D, #[fg=$away_done bold]✓$D#[nobold],}#{?$K, #[fg=$away_work]#{?#{@pitwall_spin},#{@pitwall_spin},⠙}$K,}#[fg=$away_bg bg=$STRIP]$R#[norange]  "
-  work_window="#[range=session|#{session_id}]#[fg=$MUTED bg=$STRIP underscore us=$away_bg] #{window_index} #{E:@pitwall-glyph}$NAME #[norange]"
-  AWAY_WORK="#[range=session|#{session_id}]#[fg=$away_bg bg=$STRIP]$L#[fg=$away_fg bg=$away_bg]#{session_name}#[fg=$away_bg bg=$STRIP]$R#[norange]#{W:#{?$EMPTY_WINDOW,,$work_window}}#[nounderscore]   "
+  HERE="#[range=session|#{session_id}]#[fg=$here_bg bg=$STRIP]$L#[fg=$here_fg bg=$here_bg bold]#{session_name}#[fg=$here_bg bg=$STRIP nobold]$R#[norange] #{W:#{?$EMPTY_WINDOW,,#{E:@pitwall-tabs-window}},#{?$EMPTY_WINDOW,,#{E:@pitwall-tabs-current}}}#[nounderscore bg=$STRIP]   "
+  AWAY="#[range=session|#{session_id}]#[fg=$away_bg bg=$STRIP]$L#[fg=$away_fg bg=$away_bg]#{session_name}#{?$A, #[fg=$away_ask bold]◆$A#[nobold],}#{?$M, ◉$M,}#{?$D, #[fg=$away_done bold]✓$D#[nobold],}#{?$F, ✗$F,}#{?$K, #[fg=$away_work]#{?#{@pitwall_spin},#{@pitwall_spin},⠙}$K,}#[fg=$away_bg bg=$STRIP]$R#[norange]  "
+  # Native window ranges use indices in the client's workspace. A pinned tab needs its global window ID.
+  work_range='#[norange]'
+  case $TMUX_VERSION:$native_status_mouse in
+    3.2*:* | 3.3*:* | *:) ;; # shortcut: pinned tabs are read-only without user ranges or with custom mouse bindings
+    *)
+      tmux bind-key -T root MouseDown1Status if-shell -F '#{m/r:^pw@[0-9]+$,#{mouse_status_range}}' \
+        "run-shell -C 'switch-client -t :#{s/^pw//:mouse_status_range}'" "$native_status_mouse -t ="
+      work_range='#[range=user|pw#{window_id}]' ;;
+  esac
+  work_window="$work_range#[fg=$MUTED bg=$STRIP underscore us=$away_bg] #{window_index} #{E:@pitwall-glyph}$NAME #[norange]"
+  AWAY_WORK="#[range=session|#{session_id}]#[fg=$away_bg bg=$STRIP]$L#[fg=$away_fg bg=$away_bg]#{session_name}#[fg=$away_bg bg=$STRIP]$R#[norange]#{W:#{?#{==:$W,working},$work_window,}}#[nounderscore]   "
   current_session='#{==:#{session_name},#{client_session}}'
   tmux set -g @pitwall-tabs-away "#{?$WORKING_GROUP,$AWAY_WORK,$AWAY}"
   tmux set -g @pitwall-tabs-session "#{?$current_session,$HERE,#{E:@pitwall-tabs-away}}"
@@ -200,6 +214,9 @@ elif [ "$(tmux show -gv 'status-format[0]')" = '#{E:@pitwall-tabs-fmt}' ]; then
     \; setw -g pane-border-status "$(opt @pitwall_prev_border off)" \
     \; set -gu @pitwall_prev_status \; set -gu @pitwall_prev_border_format \
     \; set -gu @pitwall_prev_position \; set -gu @pitwall_prev_border \; set-hook -gu 'client-attached[76]'
+fi
+if [ "$status_layout" != tabs ]; then
+  case $status_mouse in *'m/r:^pw@'*) tmux bind-key -T root MouseDown1Status "$native_status_mouse" -t '=' ;; esac
 fi
 
 # Agent windows are named after the agent's directory instead of the process (2.1.323 → dotfiles).

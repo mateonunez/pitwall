@@ -76,8 +76,45 @@ recover() {
   printf '%s\n' "$2" | TMUX="$SOCK,0,0" TMUX_PANE="$REC" "$ROOT/bin/pitwall-hook" "$1" claude
 }
 recover UserPromptSubmit '{"session_id":"recover-old"}'
-recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"monitor","status":"running"}]}'
+recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"monitor","status":"running"},{"type":"monitor","status":"running","command":"private-fixture"},{"type":"monitor","status":"completed"}]}'
 eq "Stop with a passive monitor clears the tab spinner" "$(state "$REC") $($T display -p -t "$REC" '#{E:@pitwall-glyph-plain}')" "done ✓ "
+eq "only running monitors are counted" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 2
+recover Stop '{"session_id":"recover-old","background_tasks":null}'
+eq "an unavailable task snapshot preserves the last report" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 2
+recover Stop '{"session_id":"recover-old", "background_tasks": []}'
+eq "an empty snapshot removes monitoring even without a lane state change" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 0
+recover UserPromptSubmit '{"session_id":"recover-old"}'
+recover StopFailure '{"session_id":"recover-old","agent_id":"delegate","error":"rate_limit"}'
+eq "a delegated error leaves the parent working" "$(state "$REC")" working
+recover StopFailure '{"session_id":"recover-old","error":"rate_limit","error_details":"private-fixture"}'
+eq "a terminal error clears Working and leaves an unread failure" "$($T display -p -t "$REC" '#{@pitwall_state} #{@pitwall_failed}')" 'done 1'
+recover PreToolUse '{"session_id":"recover-old"}'
+eq "tool-first activity clears the previous failure" "$($T display -p -t "$REC" '#{@pitwall_state} #{@pitwall_failed}')" 'working 0'
+recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"monitor","status":"running"}]}'
+mkdir "$XDG_CONFIG_HOME/stop-barrier"
+cat >"$XDG_CONFIG_HOME/stop-barrier/tmux" <<'SH'
+#!/bin/sh
+if [ "$1" = list-clients ] && [ ! -e "$STOP_GATE/ready" ]; then
+  : >"$STOP_GATE/ready"
+  while [ ! -e "$STOP_GATE/release" ]; do sleep .02; done
+fi
+exec "$STOP_TMUX" "$@"
+SH
+chmod +x "$XDG_CONFIG_HOME/stop-barrier/tmux"
+STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+  recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"monitor","status":"running"},{"type":"monitor","status":"running"}]}' &
+slow_stop=$!
+i=0
+while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+eq "the older Stop reached its write barrier" "$(test -e "$XDG_CONFIG_HOME/stop-barrier/ready" && echo ready)" ready
+recover SessionStart '{"session_id":"recover-new"}'
+recover UserPromptSubmit '{"session_id":"recover-new"}'
+: >"$XDG_CONFIG_HOME/stop-barrier/release"
+wait "$slow_stop"
+recover StopFailure '{"session_id":"recover-old","error":"rate_limit"}'
+eq "a replacement session ignores old terminal events and monitor writes" "$($T display -p -t "$REC" '#{@pitwall_session} #{@pitwall_state} #{?#{@pitwall_monitors},watching,quiet} #{?#{@pitwall_failed},failed,ok}')" 'recover-new working quiet ok'
+recover SessionEnd '{"session_id":"recover-new","reason":"clear"}'
+recover SessionStart '{"session_id":"recover-old"}'
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover Stop '{"session_id":"recover-old", "background_tasks": [ {"type":"subagent","status":"running"} ]}'
 eq "a running subagent keeps its tab working with formatted JSON" "$(state "$REC")" working
@@ -538,10 +575,18 @@ eq "switching back gives the theme its status line again" "$($T show -gv status-
 eq "and tmux its own first line" "$($T show -gv 'status-format[0]' | grep -c pitwall-tabs)" 0
 
 # --- install: Hermes's YAML gets a block appended, never rewritten -----------------------------------------------
-H=$(mktemp -d); ISOLATED="$ISOLATED $H"; mkdir -p "$H/.claude/skills" "$H/.codex" "$H/.hermes"
+H=$(mktemp -d); ISOLATED="$ISOLATED $H"; mkdir -p "$H/.claude/skills" "$H/.codex" "$H/.hermes" "$H/bin"
+cat >"$H/bin/claude" <<'SH'
+#!/bin/sh
+printf '%s (Claude Code)\n' "$FIXTURE_CLAUDE_VERSION"
+SH
+chmod +x "$H/bin/claude"
 printf '# my notes\nmodel: x\n' >"$H/.hermes/config.yaml"
-HOME=$H HERMES_HOME= "$ROOT/bin/pitwall" install --write >/dev/null
+FIXTURE_CLAUDE_VERSION=2.1.77 PATH="$H/bin:$PATH" HOME=$H HERMES_HOME= "$ROOT/bin/pitwall" install --write >/dev/null
+eq "install skips StopFailure for older Claude versions" "$(grep -c StopFailure "$H/.claude/settings.json")" 0
+FIXTURE_CLAUDE_VERSION=2.1.78 PATH="$H/bin:$PATH" HOME=$H HERMES_HOME= "$ROOT/bin/pitwall" install --write >/dev/null
 eq "install wires Codex interruption and session shutdown hooks" "$(python3 -c 'import json, sys; print({"Interrupt", "SessionEnd"} <= json.load(open(sys.argv[1]))["hooks"].keys())' "$H/.codex/hooks.json")" True
+eq "install wires StopFailure only for Claude" "$(python3 -c 'import json, sys; print(*("StopFailure" in json.load(open(path))["hooks"] for path in sys.argv[1:]))' "$H/.claude/settings.json" "$H/.codex/hooks.json")" 'True False'
 eq "install links the agents' skill where an agent keeps skills" "$(readlink "$H/.claude/skills/pitwall" 2>/dev/null | sed 's|.*/skills/|skills/|')" skills/pitwall
 eq "install appends seven Hermes hooks, tool calls included" "$(grep -c 'pitwall-hook .* hermes$' "$H/.hermes/config.yaml")" 7
 eq "and keeps what was there, comments too" "$(head -2 "$H/.hermes/config.yaml" | tr '\n' ' ')" "# my notes model: x "
@@ -1221,9 +1266,11 @@ until_screen 'Planned' absent
 until_workspace working
 eq "enabling the preview routes an existing tab without enrollment" "$(preview_ws) $($B display -p -t "$PREVIEW_PANE" '#{window_id}')" "working $PREVIEW_WIN"
 preview_cli _route
-eq "all five Automanaged workspaces exist as soon as preview is enabled" \
-  "$(preview_cli ws _rows | awk -F '\t' '$1 ~ /^(draft|needs-you|pitwall-idle|review|working)$/ {print $1, $3}' | LC_ALL=C sort | paste -sd ' ' -)" \
-  'draft 0 needs-you 0 pitwall-idle 0 review 0 working 2'
+eq "managed workspace identities exist as soon as preview is enabled" \
+  "$(preview_cli ws _rows | awk -F '\t' '$1 ~ /^(draft|monitoring|needs-you|pitwall-idle|review|working)$/ {print $1, $3}' | LC_ALL=C sort | paste -sd ' ' -)" \
+  'draft 0 monitoring 0 needs-you 0 pitwall-idle 0 review 0 working 2'
+eq "the workspace list hides empty managed slots and keeps the manual idle workspace" \
+  "$(preview_cli ws ls | awk '$1 ~ /^(working|idle|draft|monitoring|needs-you|pitwall-idle|review)$/ {print $1}' | LC_ALL=C sort | paste -sd ' ' -)" 'idle working'
 eq "a legacy tab joins the same shared workspace and keeps its origin" "$($B display -p -t "$LEGACY" '#{session_name} #{@pitwall_managed_origin} #{@pitwall_managed_index}')" "working jin 3$($B display -p -t "$LEGACY" '#{window_id}')"
 eq "a routed tab still counts as up for its project's recipe" "$(preview_cli up --list --plain | awk -F '\t' '$1 == "project" { print $3, $4 }')" '1 1'
 WATCH="tmux -L pitwall-preview-client-$$"
@@ -1234,9 +1281,15 @@ while [ -z "$($B list-clients -F '#{client_name}')" ] && [ "$i" -lt 40 ]; do sle
 preview_hook PermissionRequest
 preview_cli _route "$PREVIEW_WIN"
 eq "a visible tab stays put when its agent starts asking" "$(preview_ws) $($B display -p -t "$PREVIEW_PANE" '#{E:@pitwall-state-fmt}')" 'working asking'
+keys -l review-build
+until_screen 'Moves to needs-you when you leave the tab'
+until_screen 'review-build.*working → needs-you'
 $B switch-client -c "$($B list-clients -F '#{client_name}')" -t project
 until_workspace needs-you
 eq "leaving the tab routes the approval to Needs you" "$(preview_ws)" needs-you
+until_screen 'Workspace · needs-you'
+until_screen 'Moves to needs-you' absent
+esc
 $WATCH kill-server
 preview_hook Stop
 until_workspace review
@@ -1270,9 +1323,13 @@ eq "both routed lanes come back in separate tabs on a new server" \
   'other-build second-preview review-build preview-session'
 $RESTORE kill-server
 preview_cli _label add qa "$PREVIEW_PANE:claude:preview-session" "$SECOND_PREVIEW:claude:second-preview" >/dev/null
+$B kill-session -t '=ui'
+$B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color PITWALL_FROM=$PREVIEW_PANE '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
+until_screen 'Labels · qa'
+eq "labels stay in the details, leaving the selected row clean" \
+  "$(screen | awk -F '│' '$1 ~ /^▌.*review-build/ && $1 !~ / qa / { print "clean" }')" clean
 keys -l 'label:qa state:idle'
 until_screen '○ review-build'
-until_screen ' qa '
 until_screen 'other-build' absent
 esc
 keys -l 'select label:qa'
@@ -1368,11 +1425,53 @@ preview_cli settings color-working '#ffff00'
 eq "the Tabs layout labels the Draft workspace once" "$($B display -p -t "$INPUT" '#{E:@pitwall-glyph}')" ''
 eq "working uses its configured accent with readable text" \
   "$($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -c 'fg=#000000 bg=#ffff00]working')" 1
-eq "the bar prioritizes Working, Draft, Review and Idle and hides empty Needs you" \
-  "$($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -c ']working.*]draft.*]review.*]pitwall-idle') $($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -c ']needs-you')" '1 0'
+eq "the bar prioritizes Working then Draft and hides empty managed spaces" \
+  "$($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -c ']working.*]draft') $($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -cE '](needs-you|monitoring)')" '1 0'
+INPUT_WIN=$($B display -p -t "$INPUT" '#{window_id}')
+SPLIT=$($B split-window -dP -F '#{pane_id}' -t "$INPUT" 'sleep 300')
+$B set -p -t "$SPLIT" @pitwall_session priority-result \; set -p -t "$SPLIT" @pitwall_state done
+$B set -p -t "$INPUT" @pitwall_monitors 1
+preview_cli _route "$INPUT_WIN"
+eq "monitoring outranks an unread completion and unsent input in a split tab" "$(input_workspace)" monitoring
+$B set -pu -t "$INPUT" @pitwall_monitors
+preview_cli _route "$INPUT_WIN"
+eq "an unread completion outranks unsent input in another pane" "$(input_workspace)" review
+$B kill-pane -t "$SPLIT"
+preview_cli _route "$INPUT_WIN"
+eq "the draft returns to Draft with the same window ID when higher-priority signals clear" \
+  "$(input_workspace) $($B display -p -t "$INPUT" '#{window_id}')" "draft $INPUT_WIN"
+
+ORDER_FIXTURES=''
+for bucket in needs-you monitoring review idle; do
+  target=project
+  [ "$bucket" != idle ] || target=pitwall-idle
+  pane=$($B new-window -dP -t "$target:" -F '#{pane_id}' -n "order-$bucket" 'sleep 300')
+  ORDER_FIXTURES="$ORDER_FIXTURES $pane"
+  case $bucket in
+    needs-you) lane "$pane" asking ;;
+    monitoring) lane "$pane" idle; $B set -p -t "$pane" @pitwall_monitors 1 ;;
+    review) lane "$pane" done ;;
+    idle) lane "$pane" idle ;;
+  esac
+  $B set -p -t "$pane" @pitwall_session "priority-$bucket"
+  preview_cli _route "$($B display -p -t "$pane" '#{window_id}')"
+done
+priority='needs-you working monitoring review draft idle'
+order=$($B display -p -t "$INPUT" '#{E:@pitwall-workspace-order}')
+eq "keyboard workspace cycling follows the same priority as routing" \
+  "$($B list-sessions -F '#{session_id} #{@pitwall_managed_bucket}' | awk -v order="$order" 'NF == 2 { name[$1] = $2 } END { n = split(order, ids, " "); for (i = 1; i <= n; i++) if (ids[i] in name) print name[ids[i]] }' | paste -sd ' ' -)" "$priority"
+eq "CLI workspaces follow the priority, including the managed Idle alias" \
+  "$(preview_cli ws ls | awk '$1 ~ /^(needs-you|working|monitoring|review|draft|pitwall-idle)$/ { sub(/^pitwall-/, "", $1); print $1 }' | paste -sd ' ' -)" "$priority"
+eq "the tab strip uses the same priority" \
+  "$($B display -p -t "$INPUT" '#{E:@pitwall-tabs-fmt}' | grep -c ']needs-you.*]working.*]monitoring.*]review.*]draft.*]pitwall-idle')" 1
 $B kill-session -t '=ui'
 $B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color PITWALL_FROM=$INPUT '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
 until_screen 'DRAFTS'
+until_screen '^  Workspaces · needs-you · working · monitoring · review · draft · pitwall-idle'
+dashboard_priority() {
+  screen | awk -F '│' '{ sub(/^ +/, "", $1); sub(/ +$/, "", $1) } $1 ~ /^(WAITING FOR YOU|WORKING|MONITORING|REVIEW|DRAFTS|IDLE|PITWALL-IDLE)$/ { print $1 }' | paste -sd ' ' -
+}
+eq "grouping by state uses the workspace priority" "$(dashboard_priority)" 'WAITING FOR YOU WORKING MONITORING REVIEW DRAFTS IDLE'
 draft_row=$(screen | awk '{ sub(/│.*/, "") } /^ +DRAFTS / { section = "drafts" } /native-input/ && section == "drafts" { print; exit }')
 eq "the Drafts heading replaces the repeated row badge" "$(printf '%s\n' "$draft_row" | grep -c '^▌.*native-input .*codex')" 1
 eq "the Drafts row omits repeated draft metadata" "$(printf '%s\n' "$draft_row" | grep -ci draft)" 0
@@ -1380,12 +1479,28 @@ keys C-f
 until_screen 'lanes by workspace'
 until_screen 'DRAFTS'
 eq "Drafts appear once when grouping by workspace" "$(screen | grep -c '▌.*native-input')" 1
+eq "grouping by workspace uses the same priority and keeps the real workspace name" \
+  "$(dashboard_priority)" 'WAITING FOR YOU WORKING MONITORING REVIEW DRAFTS PITWALL-IDLE'
+keys -l workspaces
+until_screen '▣ pitwall-idle'
+eq "typing workspaces shows the complete navigable workspace list" \
+  "$(screen | awk -F '│' '/▣/ { sub(/^.*▣ /, "", $1); print $1 }' | awk '$1 ~ /^(needs-you|working|monitoring|review|draft|pitwall-idle)$/ { sub(/^pitwall-/, "", $1); print $1 }' | paste -sd ' ' -)" "$priority"
+esc
+keys -l state:monitoring
+until_screen 'order-monitoring'
+until_screen 'order-review' absent
+esc
+for pane in $ORDER_FIXTURES; do $B kill-window -t "$pane"; done
 $B send-keys -t "$INPUT" -l c
 i=0
 while ! $B capture-pane -pt "$INPUT" | grep -q 'Write a prompt' && [ "$i" -lt 30 ]; do sleep .1; i=$((i + 1)); done
 preview_cli _route
 eq "clearing the input returns to Review for the configured quiet period" "$(input_workspace)" review
-eq "Draft stays available with zero agent tabs" "$(preview_cli ws _rows | awk -F '\t' '$1 == "draft" {print $3}')" 0
+eq "empty Draft retains its slot and leaves the workspace cycle" \
+  "$(preview_cli ws _rows | awk -F '\t' '$1 == "draft" {print $3}') $($B display -p -t "$INPUT" '#{E:@pitwall-workspace-order}' | tr ' ' '\n' | grep -Fxc "$($B display -p -t '=draft:' '#{session_id}')")" '0 0'
+keys -l draft
+until_screen '❯ draft'
+until_screen '▣ draft' absent
 $B kill-session -t '=draft'
 i=0
 while [ "$($B display -p -t '=draft:' '#{@pitwall_managed_bucket}' 2>/dev/null)" != draft ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
@@ -1396,10 +1511,18 @@ $WATCH -f /dev/null new-session -d -x 140 -y 25 "unset TMUX; TERM=xterm-256color
 i=0
 while [ -z "$($B list-clients -F '#{client_name}')" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 bar=$($B list-clients -F '#{E:@pitwall-tabs-fmt}')
-eq "Needs you appears first and joins its active tab in the same accent" \
-  "$(printf '%s\n' "$bar" | grep -c ']needs-you#\[bg=#684217\] #\[norange\]#\[range=window|.*revie.*]working.*]draft.*]review.*]pitwall-idle')" 1
+eq "Needs you appears first with a distinct selected tab in the same accent" \
+  "$(printf '%s\n' "$bar" | grep -c ']needs-you.*#\[norange\] #\[range=window|.*revie.*]working')" 1
+eq "the selected tab underline contrasts with the workspace accent" \
+  "$(printf '%s\n' "$bar" | grep -c ']needs-you.*bg=#684217 bold underscore us=#ffffff]')" 1
 eq "Working stays expanded while Needs you is selected" \
-  "$(printf '%s\n' "$bar" | grep -c ']working.*other.*]draft')" 1
+  "$(printf '%s\n' "$bar" | grep -c ']working.*other')" 1
+$B new-session -d -s bar-fixture -n first-sentinel 'sleep 300'
+sentinel=$($B new-window -dP -t bar-fixture: -F '#{window_id}' -n second-sentinel 'sleep 300')
+# tmux 3.7c overwrites the outer window list if title width starts another window loop.
+eq "measuring a tab title does not replace the next window with a foreign window" \
+  "$($B list-clients -F '#{S:#{W:#{window_id}:#{E:@pitwall-tab-width} }}' | tr ' ' '\n' | grep -c "^$sentinel:")" 1
+$B kill-session -t '=bar-fixture'
 $WATCH send-keys C-b ')'
 i=0
 while [ "$($B list-clients -F '#{session_name}')" != working ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
@@ -1408,7 +1531,93 @@ $WATCH send-keys C-b '('
 i=0
 while [ "$($B list-clients -F '#{session_name}')" != needs-you ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "prefix left parenthesis returns to Needs you in bar order" "$($B list-clients -F '#{session_name}')" needs-you
+case $($B display -p '#{version}') in
+  3.2* | 3.3*) ;;
+  *)
+  $B select-window -t "$LEGACY" \; set -g mouse on
+  i=0
+  while [ "$i" -lt 40 ]; do
+    click_line=$($WATCH capture-pane -p -S 0 -E 0)
+    case $click_line in *other*) break ;; esac
+    sleep .1; i=$((i + 1))
+  done
+  click_column=$(printf '%s' "$click_line" | python3 -c 'import sys; print(sys.stdin.read().index("other") + 2)')
+  $WATCH send-keys -l "$(printf '\033[<0;%s;1M\033[<0;%s;1m' "$click_column" "$click_column")"
+  i=0
+  while [ "$($B list-clients -F '#{pane_id}')" != "$SECOND_PREVIEW" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+  eq "clicking a pinned Working tab from another workspace selects that exact pane" \
+    "$($B list-clients -F '#{session_name} #{pane_id}')" "working $SECOND_PREVIEW"
+  eq "the clicked tab inherits its own workspace accent" \
+    "$($B list-clients -F '#{E:@pitwall-tabs-fmt}' | grep -c 'bg=#ffff00 bold underscore us=#000000]')" 1
+  $B set -p -t "$SECOND_PREVIEW" @pitwall_state idle \; set -p -t "$SECOND_PREVIEW" @pitwall_monitors 1
+  preview_cli _route "$($B display -p -t "$SECOND_PREVIEW" '#{window_id}')"
+  eq "a visible tab keeps its name and workspace while the watcher waits to move" \
+    "$($B display -p -t "$SECOND_PREVIEW" '#{session_name} #{window_name}') $($B display -p -t "$SECOND_PREVIEW" '#{E:@pitwall-glyph-plain}' | grep -c Monitoring)" 'working other-build 0'
+  eq "a pending watcher is not pinned as a Working tab from elsewhere" \
+    "$($B display -p -t "$LEGACY" '#{E:@pitwall-tabs-away}' | grep -c 'other-build')" 0
+  $B set -p -t "$SECOND_PREVIEW" @pitwall_state working \; set -pu -t "$SECOND_PREVIEW" @pitwall_monitors
+  ;;
+esac
 $WATCH kill-server
+
+ACTIVE=$($B new-window -dP -t project: -F '#{pane_id}' -n activity-fixture 'sleep 300')
+PASSIVE=$($B split-window -dP -t "$ACTIVE" -F '#{pane_id}' 'sleep 300')
+active_window=$($B display -p -t "$ACTIVE" '#{window_id}')
+activity_hook() {
+  printf '%s\n' "$3" | TMUX="$PSOCK,0,0" TMUX_PANE="$1" "$ROOT/bin/pitwall-hook" "$2" claude
+}
+activity_hook "$ACTIVE" UserPromptSubmit '{"session_id":"activity-turn"}'
+activity_hook "$PASSIVE" UserPromptSubmit '{"session_id":"activity-watcher"}'
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[{"type":"monitor","status":"running"}]}'
+preview_cli _route "$active_window"
+eq "working wins routing, keeps the original tab name and omits the passive label" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_state} #{window_name}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}' | grep -c Monitoring)" 'working done activity-fixture 0'
+activity_hook "$ACTIVE" Stop '{"session_id":"activity-turn","background_tasks":[]}'
+preview_cli _route "$active_window"
+eq "a passive watcher moves to Monitoring with its completion still unread" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_state}')" 'monitoring done'
+eq "the moved watcher window has a single workspace link" \
+  "$($B list-windows -a -F '#{window_id}' | grep -Fxc "$active_window")" 1
+preview_cli settings color-monitoring '#183e57'
+eq "Monitoring uses its own pill colour and omits redundant tab text" \
+  "$($B display -p -t "$ACTIVE" '#{E:@pitwall-tabs-fmt}' | grep -c 'bg=#183e57]monitoring.*◉1') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}' | grep -c Monitoring)" '1 0'
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[]}'
+i=0
+while [ "$($B display -p -t "$PASSIVE" '#{session_name}')" != review ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "clearing the last watcher reroutes a tab without changing its unread state" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_state}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-tabs-fmt}' | grep -c ']monitoring')" 'review done 0'
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[{"type":"monitor","status":"running"}]}'
+activity_hook "$ACTIVE" UserPromptSubmit '{"session_id":"activity-turn"}'
+activity_hook "$PASSIVE" PermissionRequest '{"session_id":"activity-watcher"}'
+preview_cli _route "$active_window"
+eq "an approval still outranks active work and is the only tab marker" \
+  "$($B display -p -t "$PASSIVE" '#{session_name}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}')" 'needs-you ◆ '
+activity_hook "$PASSIVE" StopFailure '{"session_id":"activity-watcher","error":"rate_limit"}'
+eq "a failure event cannot dismiss an unanswered request" "$($B display -p -t "$PASSIVE" '#{@pitwall_state}')" asking
+activity_hook "$PASSIVE" PostToolUse '{"session_id":"activity-watcher"}'
+activity_hook "$PASSIVE" StopFailure '{"session_id":"activity-watcher","error":"rate_limit"}'
+activity_hook "$ACTIVE" Stop '{"session_id":"activity-turn","background_tasks":[]}'
+preview_cli _route "$active_window"
+eq "an unread failure stays visible in Monitoring while the watcher runs" \
+  "$($B display -p -t "$PASSIVE" '#{session_name}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}')" 'monitoring ✗ '
+eq "the inline summary shows an unread failure outside Review" \
+  "$($B display -p -t project:home '#{E:@pitwall-summary}' | grep -c '✗ monitoring')" 1
+eq "lane JSON reports both activity markers for the correct pane" \
+  "$(preview_cli ls --json | python3 -c 'import json, sys; l = next(l for l in json.load(sys.stdin) if l["id"] == sys.argv[1]); print(l["monitoring"], l["failed"])' "$PASSIVE")" 'True True'
+$B kill-session -t '=ui'
+$B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color PITWALL_FROM=$PASSIVE '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
+until_screen 'lanes · handoffs · workspaces'
+keys -l monitoring
+until_screen '▌.*activity-fixture'
+until_screen 'Background monitor active'
+until_screen 'Last turn failed'
+$B set -p -t "$PASSIVE" @pitwall_monitors 0
+preview_cli _route "$active_window"
+eq "an unread failure reaches Review when the watcher stops" \
+  "$($B display -p -t "$PASSIVE" '#{session_name}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}')" 'review ✗ '
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[]}'
+until_screen 'activity-fixture' absent
+$B kill-window -t "$active_window"
 
 preview_cli settings grouping state
 i=1

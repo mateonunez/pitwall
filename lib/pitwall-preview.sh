@@ -2,10 +2,17 @@
 DRAFT_ID='#{pane_pid}:#{@pitwall_session}'
 DRAFT_KIND="#{&&:#{==:#{E:@pitwall-state-fmt},idle},#{==:#{@pitwall_input_draft},$DRAFT_ID}}"
 DRAFT_TABS="#{m:*x*,#{P:#{?$DRAFT_KIND,x,}}}"
-MANAGED_BUCKETS='needs-you working draft review idle'
+MANAGED_BUCKETS='needs-you working monitoring review draft idle'
+ACTIVITY_MONITOR='#{@pitwall_monitors}'
+ACTIVITY_FAILED='#{@pitwall_failed}'
+WINDOW_MONITOR='#{m:*x*,#{P:#{?#{@pitwall_monitors},x,}}}'
+FAILED_UNREAD='#{&&:#{@pitwall_failed},#{==:#{E:@pitwall-state-fmt},done}}'
+WINDOW_FAILED="#{m:*x*,#{P:#{?$FAILED_UNREAD,x,}}}"
 EMPTY_PANE='#{&&:#{@pitwall_empty_pid},#{==:#{@pitwall_empty_pid},#{pane_pid}}}'
 EMPTY_WINDOW="#{&&:#{==:#{window_panes},1},$EMPTY_PANE}"
 WORKSPACE_WINDOWS="#{n:#{W:#{?$EMPTY_WINDOW,,x}}}"
+WORKSPACE_VISIBLE="#{?#{&&:#{==:#{@pitwall_automanaged},on},#{@pitwall_managed_bucket}},$WORKSPACE_WINDOWS,1}"
+WORKSPACE_BUCKET='#{?#{==:#{@pitwall_automanaged},on},#{@pitwall_managed_bucket},}'
 EMPTY_COMMAND="printf '\\r\\n  No agent tabs in this workspace yet.\\r\\n'; exec sleep 2147483647"
 HERMES_TITLE='#{m/r:^hermes( |$),#{pane_title}}'
 
@@ -60,9 +67,21 @@ scan_window_drafts() {
 # Move whole agent tabs only, and defer while a client can see the tab.
 ROUTE_AGENT="#{||:#{m/r:#{@pitwall_agent_regex},#{pane_current_command}},#{&&:#{||:#{@pitwall_session},$HERMES_TITLE},#{?#{m/r:^(-?(sh|bash|dash|zsh|fish|ksh|csh|tcsh)|login)\$,#{pane_current_command}},0,1}}}"
 ROUTE_LANES="#{?#{m:*-*,#{P:#{?#{&&:#{?pane_dead,0,1},#{&&:$ROUTE_AGENT,#{m/r:^(asking|done|working|idle)$,#{E:@pitwall-state-fmt}}}},x,-}}},0,1}"
-ROUTE_BUCKET="#{?#{==:#{E:@pitwall-window-fmt},asking},needs-you,#{?#{==:#{E:@pitwall-window-fmt},done},review,#{?#{&&:#{==:#{E:@pitwall-window-fmt},idle},$DRAFT_TABS},draft,#{E:@pitwall-window-fmt}}}}"
-ROUTE_READY="#{?#{window_id},#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_LANES,#{?#{||:#{window_linked},#{&&:#{session_attached},#{window_active}}},0,1}}},0}"
+ROUTE_STATE='#{E:@pitwall-window-fmt}'
+ROUTE_REST="#{?#{==:$ROUTE_STATE,done},review,#{?$DRAFT_TABS,draft,$ROUTE_STATE}}"
+ROUTE_BUCKET="#{?#{==:$ROUTE_STATE,asking},needs-you,#{?#{==:$ROUTE_STATE,working},working,#{?$WINDOW_MONITOR,monitoring,$ROUTE_REST}}}"
+ROUTE_ATTACHED='#{&&:#{session_attached},#{window_active}}'
+ROUTE_READY="#{?#{window_id},#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_LANES,#{?#{||:#{window_linked},$ROUTE_ATTACHED},0,1}}},0}"
 ROUTE_NEEDED="#{&&:$ROUTE_READY,#{!=:#{@pitwall_managed_bucket},$ROUTE_BUCKET}}"
+ROUTE_DEFERRED="#{?#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_ATTACHED,#{?window_linked,0,1}}},#{?#{&&:#{m/r:^(needs-you|working|draft|monitoring|review)$,$ROUTE_BUCKET},#{&&:#{!=:#{@pitwall_managed_bucket},$ROUTE_BUCKET},$ROUTE_LANES}},$ROUTE_BUCKET,},}"
+
+list_workspaces() {
+  tmux list-sessions -f "$1" -F "$WORKSPACE_BUCKET$TAB$2" | awk -F '\t' -v order="$MANAGED_BUCKETS" '
+    BEGIN { n = split(order, buckets, " "); for (i = 1; i <= n; i++) managed[buckets[i]] = 1 }
+    { bucket = $1 in managed ? $1 : ""; sub(/^[^\t]*\t/, ""); rows[bucket] = rows[bucket] $0 "\n" }
+    END { for (i = 1; i <= n; i++) printf "%s", rows[buckets[i]]; printf "%s", rows[""] }
+  '
+}
 
 create_bucket() (
   bucket=$1 dest=$1 n=1
@@ -112,7 +131,7 @@ EOF
       else
         idle_guard="#{==:#{window_activity},$activity}"
       fi ;;
-    working | needs-you | review | draft) ;;
+    working | needs-you | review | draft | monitoring) ;;
     *) return 0 ;;
   esac
   if [ "$bucket" = "$current" ]; then
