@@ -55,7 +55,7 @@ Plugins own any cache that survives the popup. Keep it private and scoped to the
 | Record | Fields | Meaning |
 | --- | --- | --- |
 | `every` | seconds, optional foreground seconds | when to read the view again (default 60). The foreground interval also applies to the root while a detail is open |
-| `badge` | text | beside the view's name in the dashboard's top line |
+| `badge` | text | beside the view's name in the Plugins list |
 | `right` | text | the top right, while the view is open |
 | `hint` | text | in the search box |
 | `unit` | singular, plural | what a row is: `story stories` |

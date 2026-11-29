@@ -741,7 +741,13 @@ until_screen '^ *WORKING' && eq "ctrl-f groups the lanes by state" "$(screen | g
 sleep 0.5; keys C-f # once the first redraw is on screen
 until_screen '^ *LAB ' && eq "and again by workspace, remembered for the next opening" "$($B show -gv @pitwall_dash_group)" workspace
 keys Tab
-until_screen 'QUEUE' && eq "tab opens a plugin's view: its rows under their head, counted, its badge on the tab" "$(screen | grep -c 'QUEUE · 2 TRACKS') $(screen | grep -c 'Demo ♪') $(screen | grep -c 'demo totals')" "1 1 1"
+until_screen 'Settings · find a setting'
+eq "the header shows only the three primary tabs in order" "$(screen | head -1 | grep -c 'Lanes.*Settings.*Plugins') $(screen | head -1 | grep -cE 'Demo|OpenTimeline|Usage|Planned')" "1 0"
+keys Tab
+until_screen 'Plugins · find an integration'
+until_screen 'Demo.*♪'
+keys Enter
+until_screen 'QUEUE · 2 TRACKS' && eq "opening an integration shows its rows and summary" "$(screen | grep -c 'demo totals')" 1
 eq "the row's preview is the plugin's, and names the lane it goes with" "$(screen | grep -c 'NOW PLAYING') $(screen | grep -c 'LANES')" "1 1"
 keys Enter
 until_screen 'playing t1' && eq "⏎ runs the row's first action through the plugin" "$(tail -1 "$PLUG/demo/acts")" "play t1"
@@ -752,10 +758,16 @@ until_screen '▶ First song' absent && eq "the search filters its rows" "$(scre
 keys C-k
 until_screen 'playing t1' && eq "the pinned action keeps the filter and selection" "$(screen | grep -c '❯ second▏') $(screen | grep '▌' | grep -c 'Second song') $(screen | grep -c '│ NOW PLAYING')" "1 1 1"
 esc
-keys Tab
-until_screen 'OPENTIMELINE IS NOT ANSWERING' && eq "tab opens OpenTimeline, which says when its server does not answer, and what to do" "$(screen | grep -c 'Try again\|Open the OpenTimeline repo')" 2
-keys Tab
-until_screen 'SESSIONS' && eq "tab again: Usage, every lane in the columns of its header" "$(screen | grep -c 'LANE  *AGENT  *MODEL  *CTX  *TOKENS  *CACHED  *COST  *TURNS  *TODAY  *WAITED') $(screen | grep -cE '(alpha|beta|gamma|delta)  +codex')" "1 4"
+esc
+until_screen 'Plugins · find an integration'
+keys -l OpenTimeline
+keys Enter
+until_screen 'OPENTIMELINE IS NOT ANSWERING' && eq "OpenTimeline explains its unavailable server and offers commands" "$(screen | grep -c 'Try again\|Open the OpenTimeline repo')" 2
+keys BTab
+until_screen 'Settings · find a setting'
+keys -l usage
+keys Enter
+until_screen 'SESSIONS' && eq "Settings opens Usage with every lane in the table" "$(screen | grep -c 'LANE  *AGENT  *MODEL  *CTX  *TOKENS  *CACHED  *COST  *TURNS  *TODAY  *WAITED') $(screen | grep -cE '(alpha|beta|gamma|delta)  +codex')" "1 4"
 until_screen 'find sessions: lane'
 usage_order() { sed 's/^▌/ /' | awk '$3 == "codex" && $2 ~ /^(alpha|beta|gamma|delta)$/ { print $2 }'; }
 keys NPage
@@ -768,22 +780,23 @@ keys -l gam
 until_screen 'these lanes' && eq "in Usage the search finds sessions, and the total follows" "$(screen | grep -cE '(alpha|beta|gamma|delta)  +codex')" 1
 until_screen 'transcript disk *[0-9][0-9.]* *[KMG]*i*B'
 esc
-keys Tab
+esc
 until_screen 'Settings · find a setting'
-keys Tab
-until_screen 'WAITING FOR YOU' && eq "and tab comes back to the lanes" "$(lanes_shown)" 4
+until_screen '❯ usage'
+esc
 keys BTab
-until_screen 'Settings · find a setting'
+until_screen 'WAITING FOR YOU' && eq "shift-tab returns to Lanes" "$(lanes_shown)" 4
 keys BTab
-until_screen 'SESSIONS'
-keys BTab
-until_screen 'OPENTIMELINE IS NOT ANSWERING'
-keys BTab
+until_screen 'Plugins · find an integration'
+keys -l Demo
+keys Enter
 until_screen 'QUEUE · 2 TRACKS'
 keys Right
 until_screen 'ACTIONS ON THE TRACK'
 keys BTab
-until_screen 'WAITING FOR YOU' && eq "shift-tab cycles backwards through both plugins and leaves the actions menu" "$(lanes_shown)" 4
+until_screen 'Settings · find a setting'
+keys BTab
+until_screen 'WAITING FOR YOU' && eq "shift-tab leaves a plugin action menu and follows the primary tabs" "$(lanes_shown)" 4
 
 keys -l alpha; keys Right
 until_screen 'ACTIONS ON ALPHA' && keys -l v
@@ -988,7 +1001,9 @@ until_screen 'Spotify playlist context'
 keys Enter
 until_screen 'Keep the fix and run the check'
 esc; esc
-keys Tab
+keys BTab
+until_screen 'Plugins · find an integration'
+keys -l Demo; keys Enter
 until_screen 'Road music'
 keys -l road; keys Right
 until_screen 'Import fixture story.*h  \^q'
@@ -1085,7 +1100,7 @@ eq "show rejects a shared prefix without reading either checkpoint" "$short_stat
 eq "a full ID still selects a checkpoint with a shared prefix" \
   "$(show_prefix a1111111111111111111111111111111)" "second checkpoint"
 
-# --- feature preview: opt-in routing, session labels and Planned ---------------------------------------------
+# --- feature preview: Settings, opt-in routing and session labels ---------------------------------------------
 B="tmux -L pitwall-preview-$$"
 $B -f /dev/null new-session -d -s project -n home
 $B set-environment -g XDG_CONFIG_HOME "$XDG_CONFIG_HOME" \; set-environment -g XDG_STATE_HOME "$XDG_STATE_HOME" \; set-environment -g XDG_DATA_HOME "$XDG_DATA_HOME"
@@ -1141,10 +1156,15 @@ lane "$LEGACY" working
 $B set -p -t "$LEGACY" @pitwall_session legacy-preview \; set -w -t "$LEGACY" @pitwall_managed_origin jin \
   \; set -w -t "$LEGACY" @pitwall_managed_index 3 \; set -t jin-working @pitwall_managed_workspace jin
 $B new-session -d -s ui -x 72 -y 24 "env TERM=xterm-256color '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
-until_screen 'Lanes.*Usage.*Settings'
-keys BTab
+until_screen 'Lanes.*Settings.*Plugins'
+keys Tab
 until_screen 'Settings · find a setting'
+until_screen '^▌.*Dashboard'
+keys Down; keys Enter
+until_screen 'Settings · Appearance'
 until_screen 'Status layout  *Inline'
+esc
+until_screen '^▌.*Appearance'
 keys -l 'unknown-preference'
 until_screen 'No matching settings'
 esc
@@ -1196,11 +1216,8 @@ eq "the dashboard persists the feature preview setting" "$(cat "$XDG_CONFIG_HOME
 $B resize-window -t ui -x 150 -y 45
 until_screen '────────────────────────────────────────────────────────────────────────────────'
 keys BTab
-until_screen 'Planned · filter workspaces and handoffs'
-until_screen 'No workspaces queued'
-until_screen 'No handoffs queued'
-until_screen 'It stays here until you choose'
-esc
+until_screen 'lanes · handoffs · workspaces'
+until_screen 'Planned' absent
 until_workspace working
 eq "enabling the preview routes an existing tab without enrollment" "$(preview_ws) $($B display -p -t "$PREVIEW_PANE" '#{window_id}')" "working $PREVIEW_WIN"
 preview_cli _route
@@ -1287,14 +1304,9 @@ eq "only agent panes remain and the tab routes automatically" "$(preview_ws)" wo
 
 mkdir -p "$XDG_CONFIG_HOME/pitwall/up"
 printf 'workspace = "preview-recipe"\n[[tab]]\nname = "readme"\n' >"$XDG_CONFIG_HOME/pitwall/up/preview-recipe.toml"
-keys -l planned; keys Enter
-until_screen 'WORKSPACES TO START'
-until_screen 'Queue a saved workspace'
-keys Enter; until_screen 'SAVED WORKSPACES'; keys -l preview-recipe; keys Enter
-until_screen 'Start preview-recipe'
+preview_cli plan add preview-recipe >/dev/null
 eq "a recipe stays queued without opening its workspace" "$(preview_cli plan list) $($B has-session -t '=preview-recipe' 2>/dev/null; echo "$?")" 'preview-recipe 1'
-keys Enter; until_screen 'back to Planned'; keys Enter
-until_screen 'Start preview-recipe' absent
+preview_cli plan start preview-recipe >/dev/null
 eq "starting the planned recipe opens it and clears its queue entry" "$($B display -p -t preview-recipe:readme '#{window_name}') $(preview_cli plan list)" 'readme '
 eq "starting a plan keeps the saved recipe" "$(grep -c '^workspace' "$XDG_CONFIG_HOME/pitwall/up/preview-recipe.toml")" 1
 printf 'name = "Recipe with spaces"\nworkspace = "project"\n[[tab]]\nname = "fails-to-open"\nrun = "echo fixture-should-never-run"\n' >"$XDG_CONFIG_HOME/pitwall/up/spaced.toml"

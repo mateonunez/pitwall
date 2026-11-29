@@ -15,7 +15,6 @@ The words pitwall uses, and only those.
 - **Automanaged**: the feature preview that automatically moves agent-only windows into shared workspaces according to their most urgent lane.
 - **Label**: a tag on an agent session that can be searched and used to select lanes.
 - **Draft**: unsent input in a recognized agent prompt. Automanaged moves its tab to the Draft workspace after you leave it.
-- **Planned**: the dashboard queue of recipes and handoffs the user has set aside to start or review.
 - **Search**: what you type in the dashboard; every word must appear in a lane, a workspace, an action, a command or a plugin row included in the main search. Words that start an action's name (`rename`, `diff`, `move`) and words that find a lane suggest that action on that lane. With a leading `/`, the text searched in the lanes' recent output.
 - **Selection**: a set of lanes, kept as pane ids so it survives re-sorting. Actions apply to it when it is not empty, else to the lane under the cursor, and say which.
 - **Favorite**: a lane you starred. It stays at the top of Lanes across state changes, workspace moves and dashboard openings.
@@ -23,7 +22,7 @@ The words pitwall uses, and only those.
 - **Handoff**: a private Markdown checkpoint holding a note and a lane's workspace metadata, or context imported from a plugin. Its title is searchable in Lanes and stays available across tmux restarts. Queuing links it to a recipient in the Inbox. Staging leaves a file reference in that idle agent's input for the user to submit.
 - **Dashboard**: the popup on `prefix Space`: one palette for lanes, workspaces, actions and commands. With the search empty, favorites come first, followed by lanes waiting for you and the remaining lanes in their groups.
 - **Action**: something you can do with what is under the cursor, listed by `→`, each on one key; the most used also run with `ctrl` + their key, even mid-search.
-- **View**: what the dashboard lists, switched with `tab`: Lanes, one per plugin that brings a view, and Usage.
+- **View**: what the dashboard lists. `tab` switches among Lanes, Settings and Plugins. Usage opens from Settings, and an integration opens from Plugins.
 - **Plugin**: a folder with a `plugin.toml` and one executable, installed by name (official, in `plugins/`), from a folder, or from a git repo. It may listen to lane events (`lane.state`, `lane.urgent`), bring a view, a `pitwall <command>` and a segment (its piece of the status line, `@pitwall_seg_<name>`). See docs/plugins.md.
 - **Story**: an OpenTimeline conversation, a row of the OpenTimeline plugin's view. A plugin's row belongs with a lane when the lane's tab name appears in what the row is about (a story: its project or title).
 - **Recipe**: a workspace written down for `pitwall up`: its tabs, and what each runs (an agent, a command, a worktree). In a repo's `.pitwall.toml` or `~/.config/pitwall/up/<name>.toml`.
