@@ -8,7 +8,7 @@
 # With the search empty it shows who waits for you, then every lane by workspace.
 #
 # Views, tab forward and shift-tab back: Lanes, one for each plugin that brings a view, and
-# Usage, Planned and Settings. A plugin's view is what its `view` command prints, read in the background.
+# Settings and Plugins. A plugin's view is what its `view` command prints, read in the background.
 # With the search empty, 1 2 3 answer the lane under the cursor when it asks, and space reads its whole output.
 #
 # Selection follows lanes, not rows (marks are pane ids), and an action always names what it applies to.
@@ -32,10 +32,12 @@ NEW4=0; ((BASH_VERSINFO[0] >= 4)) && NEW4=1
 
 tick=0 cols=80 lines=24 now=0 dirty=1 load_pid='' quota_data='' sys_hist='' u_sample='' u_pid='' u_status='' u_next=0 u_day='' sig='' psig='' metrics='' metrics_for='' stats_pid='' stats_due=0 quota=''
 L_fav=() L_pending=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_managed=() L_draft=()
-AUTO=off planned=() plan_recipes=() plan_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
-K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=()
+AUTO=off settings_group='' usage_query='' plugin_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
+K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=() K_groups=()
+_last_group=''
 while IFS=$'\t' read -r _key _kind _def _group _title _help; do
   K_id+=("$_key") K_kind+=("$_kind") K_default+=("$_def") K_group+=("$_group") K_title+=("$_title") K_help+=("$_help") K_live+=('')
+  if [ "$_last_group" != "$_group" ]; then K_groups+=("$_group"); _last_group=$_group; fi
 done <"${PITWALL%/*}/../lib/pitwall-settings.tsv"
 PRICE_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/pitwall/prices
 WS=() restorable=0
@@ -62,15 +64,14 @@ PV_pin=() PV_lines=() PV_keys=() PV_refresh=() PV_meter=() PV_stale=() PV_resume
 P_v=() P_kind=() P_id=() P_glyph=() P_text=() P_meta=() P_metal=() P_find=() P_about=() P_at=() P_flags=()
 A_v=() A_row=() A_id=() A_key=() A_label=() A_desc=() A_verb=() A_a1=() A_a2=() A_a3=()
 D_v=() D_row=() D_pre=() D_prel=() D_text=() D_meter=()
-VIEW_LIST=(lanes)
+VIEW_LIST=(lanes settings integrations)
 PINDEX=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/plugins.tsv
 if [ -f "$PINDEX" ]; then
   while IFS=$'\t' read -r _id _ _r _ _v _; do
     [ "${_v:--}" = - ] && continue
-    VIEW_LIST+=("p${#PV_name[@]}") PV_id+=("$_id") PV_name+=("$_v") PV_run+=("$_r") PV_pid+=('') PV_next+=(0) PV_got+=(0)
+    PV_id+=("$_id") PV_name+=("$_v") PV_run+=("$_r") PV_pid+=('') PV_next+=(0) PV_got+=(0)
   done <"$PINDEX"
 fi
-VIEW_LIST+=(usage planned settings)
 detail=${#PV_name[@]} detail_key='' detail_from='' detail_query='' detail_row=''
 resume_run='' resume_owner='' resume_page='' resume_parent='' resume_parent_query='' resume_item='' resume_query=''
 resume_selection='' meter_running=0
@@ -162,7 +163,6 @@ fetch() {
   if [ "$view" = settings ]; then
     "$PITWALL" settings _values >"$TMP/settings.new" && mv -f "$TMP/settings.new" "$TMP/settings"
   fi
-  if [ "$AUTO" = on ]; then "$PITWALL" plan list >>"$TMP/opts.new"; fi
   mv -f "$TMP/lanes.new" "$TMP/lanes"; mv -f "$TMP/ws.new" "$TMP/ws"; mv -f "$TMP/opts.new" "$TMP/opts"
 }
 load() { fetch; parse; } # at once, after an action
@@ -201,7 +201,6 @@ parse() {
     case "$US${L_id[*]-}$US" in *[[:space:]$US]"$m"[[:space:]$US]*) kept+="$m|" ;; *) gone=$((gone + 1)) ;; esac
   done
   if ((gone)); then marks=$kept notice="$gone selected lane$( ((gone > 1)) && echo s) closed, dropped from the selection"; fi
-  planned=()
   {
     IFS= read -r quota; IFS= read -r restorable; IFS= read -r last_move; IFS= read -r quota_data; IFS= read -r sys_hist
     IFS= read -r AUTO; AUTO=${AUTO:-off}
@@ -209,7 +208,6 @@ parse() {
     IFS= read -r draft_bg; IFS= read -r draft_fg
     draft_colour "$draft_bg" 48 && DRAFT_BG=$draft_sgr
     draft_colour "$draft_fg" 38 && DRAFT_FG=$draft_sgr
-    while IFS= read -r m; do planned+=("$m"); done
   } <"$TMP/opts"
   if [ "$view" = settings ] && [ -f "$TMP/settings" ]; then
     local ki
@@ -223,7 +221,7 @@ parse() {
   fi
   case $restorable in '' | *[!0-9]*) restorable=0 ;; esac
   clock
-  new+="$quota$restorable$last_move$marks${WS[*]-}$((now / 60))$view$quota_data$sys_hist$AUTO$GROUP$draft_bg$draft_fg${planned[*]-}" # ages move by the minute
+  new+="$quota$restorable$last_move$marks${WS[*]-}$((now / 60))$view$quota_data$sys_hist$AUTO$GROUP$draft_bg$draft_fg" # ages move by the minute
   [ "$new" != "$sig" ] && sig=$new && build
 }
 
@@ -572,18 +570,21 @@ linked() { # linked <row> <lane>
   [[ $g == *"$w"* ]]
 }
 
-neighbor_view() { # neighbor_view <1|-1> → $nv and its name in lower case, $nvl
-  local current=$view; [ "$view" = "p$detail" ] && current=$detail_tab
-  case $view in restore | inbox | handoffs) current=lanes ;; esac
-  local i v count views=()
-  for v in "${VIEW_LIST[@]}"; do [ "$v:$AUTO" != planned:off ] && views+=("$v"); done
-  count=${#views[@]}
-  for ((i = 0; i < count; i++)); do [ "${views[i]}" = "$current" ] && break; done
-  nv=${views[(i + count + $1) % count]}
-  case $nv in
-    lanes | usage | planned | settings) nvl=$nv ;;
-    *) lower "${PV_name[${nv#p}]}"; nvl=$lo ;;
+primary_view() { # the tab that owns the current view
+  case $view in
+    settings | usage) primary=settings ;;
+    integrations | p*) primary=integrations ;;
+    *) primary=lanes ;;
   esac
+}
+
+neighbor_view() { # neighbor_view <1|-1> → $nv and its name in lower case, $nvl
+  local i primary count=${#VIEW_LIST[@]}
+  primary_view
+  for ((i = 0; i < count; i++)); do [ "${VIEW_LIST[i]}" = "$primary" ] && break; done
+  nv=${VIEW_LIST[(i + count + $1) % count]}
+  nvl=$nv
+  [ "$nv" != integrations ] || nvl=plugins
 }
 
 # The list for the current mode and search. The cursor stays on what it pointed at.
@@ -1027,39 +1028,6 @@ inbox_build() {
 
 }
 
-planned_build() {
-  local i recipe
-  section 'WORKSPACES TO START'
-  item cmd planadd 'Queue a saved workspace…' ''
-  for recipe in "${planned[@]}"; do
-    matches "$recipe" && item cmd "planstart@$recipe" "Start $recipe" ''
-  done
-  if ((${#I_kind[@]} == 2)); then
-    if [ -n "$query" ]; then item info '' '  No matching workspaces'
-    else item info '' '  No workspaces queued'; fi
-  fi
-  section 'HANDOFFS TO SEND'
-  for ((i = 0; i < ${#L_id[@]}; i++)); do
-    [ -n "${L_pending[i]}" ] && lane_matches "$i" && item queued "${L_id[i]}" "${L_session[i]}/${L_window[i]}" "$i"
-  done
-  if [ "${I_kind[${#I_kind[@]}-1]}" != queued ]; then
-    if [ -n "$query" ]; then item info '' '  No matching handoffs'
-    else item info '' '  No handoffs queued'; fi
-  fi
-}
-
-plan_picker() {
-  local recipe
-  section 'SAVED WORKSPACES'
-  for recipe in "${plan_recipes[@]}"; do
-    matches "$recipe" && item cmd "planqueue@$recipe" "$recipe" ''
-  done
-  if ((${#I_kind[@]} == 1)); then
-    if [ -n "$query" ]; then item info '' '  No matching workspaces'
-    else item info '' '  No saved workspaces'; fi
-  fi
-}
-
 handoff_results() {
   local i added=0
   for ((i = 0; i < ${#H_id[@]}; i++)); do
@@ -1093,11 +1061,23 @@ setting_label() {
 
 settings_rows() {
   local i group=''
+  if [ -z "$settings_group$query" ]; then
+    for group in "${K_groups[@]}"; do
+      [ "$group" != 'Metrics and privacy' ] || item nav usage 'Usage'
+      item nav "settingsgroup@$group" "$group"
+    done
+    return
+  fi
+  if [ -z "$settings_group" ] || [ "$settings_group" = 'Metrics and privacy' ]; then
+    matches 'usage sessions tokens costs' && item nav usage 'Usage'
+  fi
   if ((!settings_ready)); then item info '' '  Reading settings…'; return; fi
   for ((i = 0; i < ${#K_id[@]}; i++)); do
+    [ -z "$settings_group" ] || [ "${K_group[i]}" = "$settings_group" ] || continue
     matches "${K_title[i]} ${K_group[i]} @pitwall-${K_id[i]} ${K_help[i]}" || continue
     if [ "$group" != "${K_group[i]}" ]; then
-      group=${K_group[i]}; section "$group"
+      group=${K_group[i]}
+      if [ -z "$settings_group" ]; then upper "$group"; section "$u"; fi
     fi
     case ${K_id[i]} in grouping) setting_caption=$GROUP ;; automanaged) setting_caption=$AUTO ;; *) setting_caption=${K_live[i]:-${K_default[i]}} ;; esac
     case ${K_kind[i]} in
@@ -1108,6 +1088,17 @@ settings_rows() {
     item setting "${K_id[i]}" "${K_title[i]}" "$setting_caption"
   done
   ((${#I_kind[@]})) || item info '' '  No matching settings'
+}
+
+plugins_rows() {
+  local i
+  for ((i = 0; i < detail; i++)); do
+    matches "${PV_name[i]} ${PV_id[i]}" && item nav "plugin@$i" "${PV_name[i]}"
+  done
+  if ((!${#I_kind[@]})); then
+    if ((detail)); then item info '' '  No matching plugins'
+    else item info '' '  No plugin views installed'; fi
+  fi
 }
 
 build() {
@@ -1135,7 +1126,7 @@ build() {
         fi
       elif [ "$view" = inbox ]; then inbox_build
       elif [ "$view" = settings ]; then settings_rows
-      elif [ "$view" = planned ]; then planned_build
+      elif [ "$view" = integrations ]; then plugins_rows
       elif [ "$view" = usage ]; then usage
       elif [ "${view:0:1}" = p ]; then pv_build "${view#p}"
       elif [ -z "$query" ]; then
@@ -1171,8 +1162,8 @@ build() {
         section 'COMMANDS'
         item cmd inbox 'Open Inbox' ''
         item cmd handoffs 'Open saved handoffs' ''
-        [ "$AUTO" != on ] || item cmd planned 'Open Planned' ''
         item cmd settings 'Open Settings' ''
+        item cmd integrations 'Open Plugins' ''
         item cmd newws 'New workspace…' c
         # shellcheck disable=SC2086 # one word per moved tab
         [ -n "$last_move" ] && words $last_move && item cmd undo "Undo the last move ($nw tab$( ((nw > 1)) && echo s) back)" u
@@ -1189,8 +1180,9 @@ build() {
         lower "$query"
         [ "$lo" = inbox ] && item cmd inbox 'Open Inbox' ''
         [ "$lo" = handoffs ] && item cmd handoffs 'Open saved handoffs' ''
-        [ "$AUTO:$lo" != on:planned ] || item cmd planned 'Open Planned' ''
         case $lo in config | settings) item cmd settings 'Open Settings' '' ;; esac
+        [ "$lo" != plugins ] || item cmd integrations 'Open Plugins' ''
+        [ "$lo" != usage ] || item cmd usage 'Open Usage' ''
         if [ "${query%% *}" = up ]; then recipes; fi
         suggest
         for ((i = 0; i < ${#L_id[@]}; i++)); do
@@ -1221,7 +1213,6 @@ build() {
         matches 'keys help every' && item cmd help 'Every key' '?'
       fi
       ;;
-    planpick) plan_picker ;;
     setting)
       setting_info "$editing_setting"
       section 'CHOOSE A VALUE'
@@ -1243,7 +1234,6 @@ build() {
         lane:*) i=${target#lane:}; upper "${L_window[i]}"; section "ACTIONS ON $u"; lane_actions "$i" "$(mark_count)" ;;
         ws:*) upper "${target#ws:}"; section "ACTIONS ON $u"; ws_actions "${target#ws:}" ;;
         prow:*) i=${target#prow:}; upper "${PV_unit[${P_v[i]}]:-item}"; section "ACTIONS ON THE $u"; row_actions "$i" ;;
-        planned:*) w=${target#planned:}; section 'PLANNED RECIPE'; item cmd "planstart@$w" "Start $w" '⏎'; item cmd "plandrop@$w" "Remove $w from Planned" x ;;
       esac
       ;;
     move)
@@ -1516,6 +1506,15 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       if [ "$mode" = actions ]; then meta=${I_key[$1]}${ck:+  ^$ck}; elif [ -n "$ck" ]; then meta="^$ck"; else meta=${I_key[$1]}; fi
       ;;
     cmd | handoff) hl "$t"; line="  ${MUTED}+${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t})); meta=${I_key[$1]} ;;
+    nav)
+      if [[ $ref = plugin@* ]]; then
+        local plugin_index=${ref#plugin@}
+        fill "${PV_badgel[plugin_index]:-0}" ' '; meta=$fl cmeta=${PV_badge[plugin_index]-}
+      fi
+      n=$((w - ${#meta} - 5)); ((n < 1)) && n=1
+      ((${#t} > n)) && t="${t:0:n-1}…"
+      hl "$t"; line="  ${MUTED}›${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
+      ;;
     setting | choice)
       meta=${I_key[$1]}
       local marker='›'
@@ -1570,7 +1569,18 @@ setting_copy() {
 }
 
 settings_side() {
-  local key=${editing_setting:-${I_ref[cur]-}} value current details w=$((w < 54 ? w : 54))
+  local key=${editing_setting:-${I_ref[cur]-}} value current details i w=$((w < 54 ? w : 54))
+  if [ "${I_kind[cur]-}" = nav ]; then
+    R_lines+=("${BOLD}${TEXT}${I_text[cur]:0:w}${R}" '')
+    if [ "$key" = usage ]; then
+      setting_copy 'Session activity, context, tokens and estimated cost.'
+    else
+      for ((i = 0; i < ${#K_id[@]}; i++)); do
+        [ "${K_group[i]}" != "${key#settingsgroup@}" ] || setting_copy "${K_title[i]}"
+      done
+    fi
+    return
+  fi
   if [ -z "$key" ]; then
     ((settings_ready)) && setting_copy 'Press Esc to clear the search.'
     return
@@ -1585,8 +1595,8 @@ settings_side() {
     grouping:workspace) details="Keeps lanes from the same workspace together. $setting_help" ;;
     grouping:state) details="Groups lanes by agent state across workspaces. $setting_help" ;;
     automanaged:off)
-      [ "$mode" = browse ] || details='Turning this preview off pauses routing and keeps tabs where they are. Pitwall keeps your labels and queued work.' ;;
-    automanaged:on) details='Sorts agent tabs into Working, Needs you, Review, Draft and Idle. The tab you are using moves after you leave it. Also enables labels and Planned.' ;;
+      [ "$mode" = browse ] || details='Turning this preview off pauses routing and keeps tabs where they are. Pitwall keeps your labels.' ;;
+    automanaged:on) details='Sorts agent tabs into Working, Needs you, Review, Draft and Idle. The tab you are using moves after you leave it. Also enables session labels.' ;;
   esac
   if [ "$key" = resume-custom ]; then
     setting_copy "$details"
@@ -1719,14 +1729,20 @@ side() { # side <width> → R_lines (array of drawn lines)
   local w=$1 k=${I_kind[cur]-} ref=${I_ref[cur]-} i dir t s n=0 newest='' room v seen j same_row=0
   R_lines=()
   if [ "$view" = settings ]; then settings_side; return; fi
-  if [ "$mode" = planpick ]; then
-    if ((${#plan_recipes[@]})); then
-      R_lines+=("${BOLD}QUEUE A WORKSPACE${R}" '')
-      setting_copy 'Choose a saved workspace. You can start it from Planned when you are ready.'
-    else
-      R_lines+=("${BOLD}SAVE A WORKSPACE FIRST${R}" '')
-      setting_copy 'Run pitwall up --save in a workspace to save its tabs as a recipe.'
-    fi
+  if [ "$view" = integrations ]; then
+    if [ "$k" = nav ]; then
+      i=${ref#plugin@}
+      R_lines+=("${BOLD}${TEXT}${PV_name[i]:0:w}${R}" '')
+      if ((!PV_got[i])); then setting_copy 'Reading plugin view…'
+      elif pv_commands "$i"; then setting_copy 'Open to manage the integration.'
+      else
+        for ((j = 0; j < ${#P_v[@]} && n < 3; j++)); do
+          [ "${P_v[j]}:${P_kind[j]}" = "$i:row" ] || continue
+          setting_copy "${P_text[j]}"
+          n=$((n + 1))
+        done
+      fi
+    elif ((!detail)); then setting_copy 'Add a plugin with pitwall plugin add.'; fi
     return
   fi
   if [ "$mode" = handoff ] || { [ "$mode" = confirm ] && [ "$prompt_do" = handoff ]; }; then
@@ -1874,13 +1890,8 @@ side() { # side <width> → R_lines (array of drawn lines)
         selstate) say "Adds every lane in that state to the selection: then ctrl-x closes them, ctrl-w moves them." ;;
         inbox) say "Questions, unread completions and handoffs from every workspace." ;;
         settings) say "Customize the dashboard and try Feature Previews." ;;
-        planned) say "Queued recipes and handoffs. Pick one when you are ready to start." ;;
-        planstart) say "Bring up this saved workspace recipe." ;;
-        planadd)
-          setting_copy 'Queue a saved workspace to start later. It stays here until you choose Start.'
-          R_lines+=('')
-          setting_copy 'To queue a handoff, open its recipient review and press q. It stays in that lane’s Inbox until you send it.'
-          ;;
+        usage) say "Session activity, context, tokens and estimated cost." ;;
+        integrations) say "View and manage installed integrations." ;;
         label-add | label-remove) say "Labels follow the agent session across moves and restores." ;;
         read) say "Clears the unread mark on this lane." ;;
         restore) say "Browse recoverable lanes and resume the one you choose." ;;
@@ -1900,7 +1911,7 @@ draw_help() {
     'type:find lanes, workspaces, actions, commands (in a plugin view, what it lists)' ':an action and a lane, like «rename ait», put that action first' \
     '//text:search the lanes'"'"' output (⏎)' \
     'ctrl-n ctrl-e:down, up (the arrows too)' '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
-    'tab shift-tab:next and previous view (Lanes, plugin views, Usage)' '→:everything you can do with what is under the cursor' \
+    'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
     'ctrl+key:an action at once, even while you search: ctrl-s write · ctrl-d diff · ctrl-o nvim · ctrl-g lazygit' \
     ':ctrl-p PR · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close' \
     'ctrl-q:create a handoff from a lane or import the selected story' \
@@ -1941,7 +1952,9 @@ footer() {
   case $mode in
     browse)
       local esc_does
-      if [ -n "$query" ]; then esc_does=clear; elif [ "$view" = "p$detail" ] || [ "$view" = restore ] || [ "$view" = inbox ] || [ "$view" = handoffs ] || [ "$view" = settings ] || [ "$view" = planned ]; then esc_does=back; elif ((picked)); then esc_does=unselect; else esc_does=close; fi
+      if [ -n "$query" ]; then esc_does=clear
+      elif [ "$view" != lanes ]; then esc_does=back
+      elif ((picked)); then esc_does=unselect; else esc_does=close; fi
       local prev_view='shift-tab:previous' inbox_key='ctrl-z:inbox'
       neighbor_view 1
       if [ "$view" = restore ]; then
@@ -1964,16 +1977,12 @@ footer() {
           [ -n "$query" ] || review='k:dismiss'
           chips '⏎:review handoff' ${review:+"$review"} 'ctrl-n e:down up' "esc:$esc_does"
         else chips "esc:$esc_does"; fi
-      elif [ "$view" = settings ]; then
-      if [ "${I_kind[cur]-}" = setting ]; then chips '⏎:edit' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" 'ctrl-n e:move'
-        else chips "esc:$esc_does" "tab:$nvl" "$prev_view"; fi
-      elif [ "$view" = planned ]; then
-        local primary='⏎:choose workspace' actions_key=''
-        case ${I_ref[cur]-} in
-          planstart@*) primary='⏎:start'; actions_key='→:actions' ;;
-          %*) primary='⏎:review handoff' ;;
+      elif [ "$view" = settings ] || [ "$view" = integrations ]; then
+        case ${I_kind[cur]-} in
+          setting) chips '⏎:edit' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
+          nav) chips '⏎:open' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
+          *) chips "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
         esac
-        chips "$primary" ${actions_key:+"$actions_key"} '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view"
       elif [ "$view" = usage ]; then chips '⏎:go to the lane' '→:actions' "tab:$nvl" "$prev_view" 'ctrl-n e:down up' "esc:$esc_does"
       elif ((picked)) && [ "$view" = lanes ]; then chips '⏎:go' '→:actions' "$inbox_key" "esc:$esc_does" "tab:$nvl" "$prev_view" "ctrl-w:move $picked" "ctrl-x:close $picked" "ctrl-s:write $picked"
       elif [ "${view:0:1}" = p ]; then
@@ -2004,10 +2013,6 @@ footer() {
       ;;
     setting-text) chips '⏎:save' 'esc:cancel' 'ctrl-u:clear' 'ctrl-d:default' ;;
     setting-profile) chips '⏎:choose agent' 'esc:cancel' 'ctrl-u:clear' ;;
-    planpick)
-      if [ "${I_kind[cur]-}" = cmd ]; then chips '⏎:queue' '↑ ↓:move' 'esc:back'
-      else chips 'esc:back'; fi
-      ;;
     move) chips 'ctrl-n e:down up' '⏎:move here' 'esc:back' ;;
     handoff) chips '⏎:review recipient' 'ctrl-o:open full handoff' ${source_key:+"$source_key"} 'ctrl-n e:down up' 'esc:back' ;;
     agent) chips 'n e:down up' '⏎:open' 'esc:back' ;;
@@ -2037,55 +2042,66 @@ draw() {
   for ((i = 0; i < ${#L_id[@]}; i++)); do
     case ${L_state[i]} in asking) c_ask=$((c_ask + 1)) ;; done) c_done=$((c_done + 1)) ;; working) c_work=$((c_work + 1)) ;; *) c_idle=$((c_idle + 1)) ;; esac
   done
-  # Top: the name, the views (tab), the counts, the usage limits (or what a plugin view puts there).
-  local tabs tl=0 v vl right=$quota
+  # Top: primary tabs and context for the selected view.
+  local tabs tl=0 v vl primary right='' counts='' count_width=0
+  primary_view
   tabs=''
   for v in "${VIEW_LIST[@]}"; do
-    [ "$v:$AUTO" != planned:off ] || continue
     case $v in
-      lanes) vl=Lanes ;; usage) vl=Usage ;; planned) vl=Planned ;; settings) vl=Settings ;;
-      *) vl=${PV_name[${v#p}]} ;;
+      lanes) vl=Lanes ;; settings) vl=Settings ;; integrations) vl=Plugins ;;
     esac
-    if [ "$v" = "$view" ] || { [ "$view" = "p$detail" ] && [ "$v" = "$detail_tab" ]; }; then tabs+="${CHIP}${BOLD}${TEXT} ${vl}"; else tabs+="${MUTED} ${vl}"; fi
+    if [ "$v" = "$primary" ]; then tabs+="${CHIP}${BOLD}${TEXT} ${vl}"; else tabs+="${MUTED} ${vl}"; fi
     tl=$((tl + ${#vl} + 3))
-    [ "${v:0:1}" = p ] && [ -n "${PV_badge[${v#p}]}" ] && tabs+=" ${PV_badge[${v#p}]}" && tl=$((tl + 1 + ${PV_badgel[${v#p}]}))
     tabs+=" ${R} "
   done
-  [ "${view:0:1}" = p ] && [ -n "${PV_right[${view#p}]}" ] && right=${PV_right[${view#p}]}
+  if [ "$primary" = lanes ]; then
+    right=$quota
+    ((c_ask)) && counts+="  ${AMBER}◆ ${c_ask}${R}" && count_width=$((count_width + 4 + ${#c_ask}))
+    ((c_done)) && counts+="  ${GREEN}✓ ${c_done}${R}" && count_width=$((count_width + 4 + ${#c_done}))
+    if ((c_work)); then
+      spin_at+=("1;$((14 + tl + count_width));")
+      counts+="  ${TEXT}${SPIN[tick % 10]} ${c_work}${R}"; count_width=$((count_width + 4 + ${#c_work}))
+    fi
+    ((c_idle)) && counts+="  ${DIM}○ ${c_idle}${R}" && count_width=$((count_width + 4 + ${#c_idle}))
+  fi
+  local plugin_name=''
+  if [ "${view:0:1}" = p ]; then
+    v=${view#p}
+    right=${PV_right[v]}
+    if [ "$view" = "p$detail" ]; then v=${detail_tab#p}; fi
+    plugin_name=${PV_name[v]}
+  fi
   [ "$view" = "p$detail" ] && right=$detail_title
-  out="${E}[H"
-  printf -v row '  %spit%swall%s  %s  %s◆ %d%s  %s✓ %d%s  %s%s %d%s  %s○ %d%s' "${BOLD}${TEXT}" "$AMBER" "$R" "$tabs" "$AMBER" "$c_ask" "$R" "$GREEN" "$c_done" "$R" "$TEXT" "${SPIN[tick % 10]}" "$c_work" "$R" "$DIM" "$c_idle" "$R"
-  out+="$row${EOL}"
-  spin_at+=("1;$((22 + tl + ${#c_ask} + ${#c_done}));")
-  [ -n "$right" ] && ((cols - ${#right} > 44 + tl)) && out+="${E}[1;$((cols - ${#right} - 1))H${MUTED}${right}${R}"
+  out="${E}[H  ${BOLD}${TEXT}pit${AMBER}wall${R}  $tabs$counts${EOL}"
+  [ -n "$right" ] && ((cols - ${#right} > 14 + tl + count_width)) && out+="${E}[1;$((cols - ${#right} - 1))H${MUTED}${right}${R}"
   fill "$cols" ─; out+=$'\n'"${LINE}${fl}${R}"$'\n'
   # The search box: amber while it takes your typing.
   box=$DIM label='❯' hint='lanes · handoffs · workspaces'
-  [ "${view:0:1}" = p ] && hint=${PV_hint[${view#p}]:-$hint}
-  [ "$view" = usage ] && hint=${u_status:-'find sessions: lane, workspace, agent, model'}
+  [ -n "$plugin_name" ] && hint="$plugin_name · ${PV_hint[${view#p}]:-filter items}"
+  [ "$view" = usage ] && hint="Usage · ${u_status:-find sessions: lane, workspace, agent, model}"
   [ "$view" = restore ] && hint='find a recoverable lane'
   [ "$view" = handoffs ] && hint='find a saved handoff'
   [ "$view" = inbox ] && hint='Inbox · filter lanes'
-  [ "$view" = planned ] && hint='Planned · filter workspaces and handoffs'
-  [ "$view" = settings ] && hint='Settings · find a setting'
+  [ "$view" = settings ] && hint="Settings · ${settings_group:+$settings_group · }find a setting"
+  [ "$view" = integrations ] && hint='Plugins · find an integration'
   case $mode in
-    browse) box=$AMBER; [ "${view:0:1}" = p ] && pv_commands "${view#p}" && box=$DIM hint='each command has its key' ;;
+    browse) box=$AMBER; [ "${view:0:1}" = p ] && pv_commands "${view#p}" && box=$DIM hint="$plugin_name · each command has its key" ;;
     move) box=$AMBER label='move to ❯' hint='type a workspace; a new name makes one' ;;
     handoff) box=$AMBER label='to ❯' hint='filter idle agents' ;;
     prompt) box=$AMBER label="$prompt_label ❯" hint='⏎ confirm · esc cancel' ;;
     setting) setting_info "$editing_setting"; label=$setting_title hint='Edit setting' ;;
     setting-text) box=$AMBER label='Value ❯' hint='Edit setting' ;;
     setting-profile) box=$AMBER label='Agent name ❯' hint='Find a resume command' ;;
-    planpick) box=$AMBER hint='Find a saved workspace' ;;
     confirm)
       if [ "$prompt_do" = handoff ]; then label='Review handoff' hint='esc back'
       else hint='esc to go back to the search'; fi
       ;;
     actions | agent) hint='esc to go back to the search' ;;
   esac
+  ((${#hint} <= cols / 2)) || hint="${hint:0:cols/2-1}…"
   local inner=$((cols - 6)) q=$query cursor='' right_of_cursor=''
   case $mode in
-    browse | move | handoff | planpick | prompt) cursor="${AMBER}▏${R}" ;;
+    browse | move | handoff | prompt) cursor="${AMBER}▏${R}" ;;
     setting-text | setting-profile)
       local room=$((inner - ${#label} - ${#hint} - 6)) start=0
       ((room < 3)) && room=3
@@ -2117,7 +2133,7 @@ draw() {
     if ((i < ${#I_kind[@]})); then
       row "$i" "$lw"
       if ((i == cur)) && { [ "$mode" != confirm ] || [ "$prompt_do" != handoff ]; } &&
-        { [ "$view" != settings ] && [ "$mode" != planpick ] || selectable "$i"; }; then
+        { [ "$view" != settings ] && [ "$view" != integrations ] || selectable "$i"; }; then
         fill $((lw - plain - 1 > 0 ? lw - plain - 1 : 0)) ' '
         out+="${SELBG}${AMBER}▌${R}${SELBG}${line//${R}/${R}${SELBG}}${fl}${R}"
       else
@@ -2269,7 +2285,20 @@ act() { # act <ref>: what an action or a command does
     undo) feature_use undo-move ;;
   esac
   case $code in
-    settings) view=settings top=0 cur_sig='' notice=''; load_start; to_browse ;;
+    settings) view=settings settings_group='' top=0 cur_sig='' notice=''; load_start; to_browse ;;
+    settingsgroup) settings_group=$arg top=0 cur_sig='' notice=''; to_browse ;;
+    usage)
+      [ "$view" = settings ] || settings_group=''
+      usage_query=$query view=usage top=0 cur_sig='' notice=''
+      feature_use usage; usage_start; to_browse
+      ;;
+    integrations) view=integrations top=0 cur_sig='' notice=''; to_browse ;;
+    plugin)
+      plugin_query=$query view=p$arg top=0 cur_sig='' notice=''
+      feature_use "${PV_id[arg]}" view
+      ((now < PV_next[arg])) || pv_start "$arg"
+      to_browse
+      ;;
     grouping)
       if [ "$GROUP" = state ]; then local value=workspace; else local value=state; fi
       if notice=$("$PITWALL" settings grouping "$value" 2>&1); then notice="lanes by $value"; fi
@@ -2281,35 +2310,6 @@ act() { # act <ref>: what an action or a command does
       for i in "${sel[@]}"; do target+=" ${L_id[i]}:${L_harness[i]}:${L_sid[i]}"; done
       if ((mc)); then ask "${code#label-} label · $mc lanes" '' "$code"
       else ask "${code#label-} label · ${L_window[arg]}" '' "$code"; fi
-      ;;
-    planned) view=planned top=0 cur_sig='' notice=''; to_browse ;;
-    planadd)
-      plan_recipes=()
-      local recipe queued_recipe
-      while IFS=$'\t' read -r recipe _; do
-        for queued_recipe in "${planned[@]}"; do [ "$recipe" != "$queued_recipe" ] || continue 2; done
-        plan_recipes+=("$recipe")
-      done < <("$PITWALL" up --list --plain 2>/dev/null)
-      mode=planpick plan_query=$query query='' cur_sig='' top=0 notice=''; build
-      ;;
-    planqueue)
-      if ! notice=$("$PITWALL" plan add "$arg" 2>&1); then
-        notice=${notice:-'This saved workspace is no longer available'}
-        dirty=1
-        return
-      fi
-      mode=browse query='' cur_sig="cmd:planstart@$arg" top=0
-      planned+=("$arg")
-      load_obsolete=1
-      build
-      ;;
-    planstart)
-      run_inline sh -c '"$0" plan start "$1"; printf "\n  ⏎ back to Planned "; read -r _' "$PITWALL" "$arg"
-      to_browse; load_obsolete=1; load
-      ;;
-    plandrop)
-      if notice=$("$PITWALL" plan drop "$arg" 2>&1); then notice="Removed $arg from Planned"; fi
-      to_browse; load_obsolete=1; load
       ;;
     favorite | unfavorite)
       i=$(lane_of "$arg"); [ -n "$i" ] || return
@@ -2708,7 +2708,7 @@ enter() { # ⏎: the obvious thing for what is under the cursor
       ;;
     ws) if [ "$mode" = move ]; then do_move "${I_ref[cur]}"; else act "wsgo@${I_ref[cur]}"; fi ;;
     prow) first_act "${I_ref[cur]}"; [ -n "$fa" ] && act "pa@$fa" ;;
-    act | cmd) act "${I_ref[cur]}" ;;
+    act | cmd | nav) act "${I_ref[cur]}" ;;
   esac
 }
 
@@ -2717,7 +2717,6 @@ tab_actions() { # →: everything you can do with what is under the cursor
     lane) target="lane:${I_ref[cur]}" ;;
     ws) target="ws:${I_ref[cur]}" ;;
     prow) target="prow:${I_ref[cur]}" ;;
-    cmd) case ${I_ref[cur]} in planstart@*) target="planned:${I_ref[cur]#*@}" ;; *) return ;; esac ;;
     *) return ;;
   esac
   mode=actions back_sig=$cur_sig cur_sig=''
@@ -2735,25 +2734,27 @@ leave_detail() {
 switch_view() { # tab / shift-tab: next / previous view
   local keep=${back_sig:-$cur_sig}
   neighbor_view "$1"; [ "$view" = "p$detail" ] && leave_detail; view=$nv
-  case $view in usage) feature_use usage ;; settings) load_start ;; p*) feature_use "${PV_id[${view#p}]-}" view ;; esac
-  [ "$view" = usage ] && usage_start
-  [ "$view" = lanes ] && load_start
+  case $view in lanes | settings) load_start ;; esac
   cur_sig=${other_sig:-} other_sig=$keep back_sig='' top=0 notice=''
-  if [ "${view:0:1}" = p ] && ((now >= PV_next[${view#p}])); then pv_start "${view#p}"; fi
   to_browse
 }
 
 back() { # esc: one layer at a time
   case $mode in
-    planpick) mode=browse query=$plan_query cur_sig=cmd:planadd top=0 notice=''; build ;;
     setting | setting-text | setting-profile) leave_setting ;;
     browse)
       if [ -n "$query" ]; then query='' found='' searched=0; build; peek
-      elif [ "$view" = restore ] || [ "$view" = inbox ] || [ "$view" = handoffs ] || [ "$view" = settings ] || [ "$view" = planned ]; then view=lanes cur_sig='' notice='' top=0; to_browse
+      elif [ "$view" = usage ]; then
+        view=settings query=$usage_query cur_sig=nav:usage notice='' top=0; load_start; build
+      elif [ "$view" = settings ] && [ -n "$settings_group" ]; then
+        cur_sig="nav:settingsgroup@$settings_group" settings_group='' notice='' top=0; build
       elif [ "$view" = "p$detail" ]; then
         leave_detail; query=$detail_query cur_sig='' notice=''
         pv_cursor "${detail_tab#p}" "$detail_row"
         build; peek
+      elif [ "${view:0:1}" = p ]; then
+        cur_sig="nav:plugin@${view#p}" view=integrations query=$plugin_query notice='' top=0; build
+      elif [ "$view" != lanes ]; then view=lanes cur_sig='' notice='' top=0; to_browse
       elif (($(mark_count))); then marks='|' dirty=1
       else exit 0; fi
       ;;
@@ -2900,8 +2901,8 @@ while :; do
         esac
       fi
       if ((o == 26)) && [ "$mode" = browse ] && [ "$view" = lanes ]; then act inbox; continue; fi
-      if ((o == 21)) && [ "$mode" = browse ]; then query='up ' cur_sig='' top=0; build; continue; fi # ctrl-u: the recipes
-      if ((o == 6)) && [ "$mode" = browse ]; then # ctrl-f: lanes by workspace, or by state; remembered
+      if ((o == 21)) && [ "$mode:$view" = browse:lanes ]; then query='up ' cur_sig='' top=0; build; continue; fi # ctrl-u: the recipes
+      if ((o == 6)) && [ "$mode:$view" = browse:lanes ]; then # ctrl-f: lanes by workspace, or by state; remembered
         act grouping
         continue
       fi
@@ -2929,7 +2930,7 @@ while :; do
     fi
   fi
   case $mode in
-    browse | move | handoff | planpick | prompt) # the search box takes the typing
+    browse | move | handoff | prompt) # the search box takes the typing
       case $k in
         $'\x7f' | $'\b') query=${query%?} searched=0 ;;
         '?') if [ "$mode" = browse ] && [ -z "$query" ]; then mode=help dirty=1; continue; fi; query+=$k ;;

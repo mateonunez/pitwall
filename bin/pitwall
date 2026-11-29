@@ -1370,7 +1370,7 @@ In the dashboard             ? (with the search empty) shows these there too
                    ctrl-s write · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close
   →                every action on what is under the cursor, one key each (D branch diff · M move and go · a new lane
                    · i interrupt · R restart, and the ones above)
-  tab shift-tab    next and previous view (Lanes, plugin views, Usage)
+  tab shift-tab    next and previous tab (Lanes, Settings, Plugins)
   ctrl-f           lanes by workspace, or by state; remembered
   up · ctrl-u      the workspace recipes: ⏎ brings one up
   ctrl-v           select a lane (or type «select idle»); then ctrl-x, ctrl-w, ctrl-s act on all of them

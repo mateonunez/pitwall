@@ -1,8 +1,10 @@
 # pitwall
 
 <p align="center">
-  <img src="preview/pitwall-dash.png" alt="The pitwall dashboard, opened with prefix Space over the tabs layout: the search reads ait and lists the lanes ait.2, asking, and ait.1, working, each with its task underneath; below them the actions on ait.2 with their keys, ctrl-s write, ctrl-d diff in lumen, ctrl-o nvim, ctrl-g lazygit, ctrl-p PR, ctrl-w move, ctrl-r rename, ctrl-v select. On the right, ait.2 asking to run a command, with its branch and changes and 1 2 3 to answer. On top the views Lanes and OpenTimeline, the counts and the usage limits; at the bottom the keys." width="820">
+  <img src="preview/pitwall-dash.png" alt="The Pitwall dashboard with Lanes, Settings and Plugins across the top. On the left are synthetic agent lanes grouped by state. The right pane shows the selected lane’s output." width="820">
 </p>
+
+[Watch the dashboard walkthrough (MP4)](preview/pitwall-dashboard.mp4).
 
 <p align="center">
   <a href="https://github.com/mateonunez/pitwall/actions/workflows/main.yml"><img src="https://github.com/mateonunez/pitwall/actions/workflows/main.yml/badge.svg" alt="CI"></a>
@@ -124,9 +126,11 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
 
 ## Settings
 
-Open **Settings** from Lanes with `Shift-Tab`, or type `settings` and press Enter. Type to filter by preference, section, or tmux option name. Use the arrows or `ctrl-n` and `ctrl-e` to move. Enter opens the selected preference and shows its current and default values. Enter saves any change and Esc returns to the list with your filter and focus intact. In text fields, use `ctrl-u` to clear and `ctrl-d` to insert the default.
+Open **Settings** from Lanes with Tab or type `settings`. Choose a category or type to search across settings. Enter opens a preference and shows its current and default values. Esc goes back with the filter and focus intact. In text fields, `ctrl-u` clears and `ctrl-d` inserts the default.
 
-Settings covers lane grouping, appearance, notifications, provider and machine usage, local feature counts, model prices, agent discovery and resume commands, workspace recipe auto-save, prefix keys and Feature Preview. Model prices open your local editor. Settings saves overrides in `$XDG_CONFIG_HOME/pitwall/settings`, defaulting to `~/.config/pitwall/settings`. `pitwall settings` lists the scalar preferences, and `pitwall settings layout tabs` saves one from the CLI.
+**Settings → Usage** opens the session activity and cost table. Display layout and colours have separate categories. Model prices open in your local editor. Settings saves overrides under `$XDG_CONFIG_HOME/pitwall/settings`, defaulting to `~/.config/pitwall/settings`. Run `pitwall settings` to list scalar preferences.
+
+<img src="preview/pitwall-settings.png" alt="Settings opens with a compact list of categories and a preview of the selected category." width="820">
 
 ### Feature Preview · Automanaged
 
@@ -136,8 +140,7 @@ The tab you are using moves after you leave it. Tabs with a shell pane or links 
 
 - **Labels** appear as chips. In a lane's actions, `l` adds a label and `L` removes one. Labels follow the agent session across moves and restores. Type `label:qa state:asking` to filter lanes or `select label:qa` to mark all matches. Label actions apply to the selection when it exists.
 - **Draft** holds quiet tabs with unsent input in a recognized Codex, Claude Code or Hermes prompt. Type normally in the agent. When you leave the tab, Pitwall checks the visible prompt near its cursor and stores only a marker. The draft stays in the agent. Find it under **Drafts** in the dashboard or search `draft`.
-- **Workspace tabs.** The Tabs layout puts Needs you first when it has a pending request, followed by Working, Draft, Review and Idle. Working keeps its tabs visible while you visit other workspaces. The stock `prefix (` and `prefix )` shortcuts follow the same order in Automanaged. Find an empty Needs you by typing its name in Lanes. Each workspace has an accent on its pill, window underlines and active tab. Set each colour in **Settings → Appearance**. **Draft colour** also colours the Drafts section and badges in the dashboard.
-- **Planned** is a queue you work through when you are ready. **Queue a saved workspace** opens a searchable list of recipes saved with `pitwall up --save`. Choose **Start** to open its tabs through the usual `pitwall up` checks. Press `→` on a queued workspace to remove it from the queue. To queue a handoff, press `q` in its recipient review. Planned and the recipient's Inbox both show it until you send or dismiss it.
+- **Workspace tabs.** The Tabs layout puts Needs you first when it has a pending request, followed by Working, Draft, Review and Idle. Working keeps its tabs visible while you visit other workspaces. The stock `prefix (` and `prefix )` shortcuts follow the same order in Automanaged. Find an empty Needs you by typing its name in Lanes. Each workspace has an accent on its pill, window underlines and active tab. Set each colour in **Settings → Colours**. **Draft colour** also colours the Drafts section and badges in the dashboard.
 
 ## A workspace from a small file
 
@@ -186,7 +189,7 @@ set -g @pitwall-layout tabs
 set -g @pitwall-system on   # optional: cpu, gpu, memory, disk, network, battery
 ```
 
-<img src="preview/pitwall-tabs.png" alt="The tabs layout: on top, pills for the lab workspace with one lane asking, notes with one done, and site; the oss workspace open into four numbered tabs, fastify-orama, opentimeline asking, pitwall current and lifted, mateonunez.co working, all underlined in amber; Needs you's 3 on the right. At the bottom a thin rule with the claude and codex usage limits on the left and cpu, gpu, memory, disk 15G free in amber, network, battery and the clock on the right." width="820">
+<img src="preview/pitwall-tabs.png" alt="Automanaged tmux tabs with Working expanded alongside the selected Review workspace." width="820">
 
 - **On top: your workspaces, as Chrome-style tab groups.** Each workspace is a pill that counts who waits there and who works (`lab ◆1 ⠙2`), so the numbers of your tabs never move. The one you are in opens into its windows: numbered for `prefix 1`–`9`, joined by an amber underline, with the current one lifted. Tabs shrink to fit, and clicking a pill or a tab takes you there.
 - **At the bottom: a thin line with the numbers.** Your usage limits are on the left. With `@pitwall-system on`, the right side shows the machine: cpu, gpu, memory, free disk, network, battery and the clock. A value turns amber only when it needs a look. In a narrow pane it keeps cpu, memory and disk.
@@ -211,18 +214,18 @@ When results continue offscreen, the line above the shortcuts shows how many are
 | `*` | Add or remove the highlighted lane from Favorites. Use it with an empty search or in the lane's actions (`→`). Favorites appear first in both groupings and among matching lanes in search. The star stays with the tmux pane until you remove it or close the pane. |
 | `→` | Every action on what is under the cursor, each on one key (and `n` `e` to move); besides the ones above: `D` the branch's diff against its base · `M` move and go there · `a` new lane (claude, codex, hermes) · `i` interrupt · `R` restart on the same session |
 | `undo` | Type it: the command that puts the tabs of the last move back |
-| `tab` `shift-tab` | Next and previous view (Lanes, plugin views, Usage) |
+| `tab` `shift-tab` | Next and previous tab (Lanes, Settings, Plugins) |
 | `ctrl-f` | Lanes by workspace, or by state (working, idle, gone), remembered for the next time |
 | `esc` or `←` | Back: the actions, then the search, then the selection, then close (`ctrl-c` closes from anywhere) |
 | `?` | Every key (with the search empty) |
 
-**Usage, the third view.** Your Claude and Codex limits are shown with a bar, the time to each reset, and the week's pace: on pace, or how long it lasts at this rate. Each session gets a row with aligned columns: its agent, model, context used, tokens, the share read from the cache, its cost, turns, and today's time working and waiting on you (amber past ten minutes), with a total for all lanes. On the right, the session under the cursor in detail: tokens by kind, cost in total, per turn and per day, when it started and how long it has run. Cost is the API-list equivalent, from Anthropic's published prices for Claude models (1-hour cache writes included). For other agents add a line to `~/.config/pitwall/prices`, such as `gpt-6.2 <input> <output> <cache-write> <cache-read>` per million tokens; until then they show `—`. With `@pitwall-system on` you also get the machine's cpu and memory over the last two minutes. `pitwall stats --today` prints the same day per lane in a terminal.
+**Usage in Settings.** Your Claude and Codex limits are shown with a bar, the time to each reset, and the week's pace: on pace, or how long it lasts at this rate. Each session gets a row with aligned columns: its agent, model, context used, tokens, the share read from the cache, its cost, turns, and today's time working and waiting on you (amber past ten minutes), with a total for all lanes. On the right, the session under the cursor in detail: tokens by kind, cost in total, per turn and per day, when it started and how long it has run. Cost is the API-list equivalent, from Anthropic's published prices for Claude models (1-hour cache writes included). For other agents add a line to `~/.config/pitwall/prices`, such as `gpt-6.2 <input> <output> <cache-write> <cache-read>` per million tokens; until then they show `—`. With `@pitwall-system on` you also get the machine's cpu and memory over the last two minutes. `pitwall stats --today` prints the same day per lane in a terminal.
 
 Reopening Usage shows the last sample for the same tmux server and day while it reads current metrics in the background. The panel marks a saved sample as `Last seen`.
 
 The Usage detail shows the disk space allocated to the session transcript when Pitwall can read it.
 
-**A plugin's view.** A plugin can add a view of its own, between Lanes and Usage. OpenTimeline's shows the last seven days of stories, grouped by project, with what needs you (a `blocker`) first. On the right are a story's latest updates and the lanes it belongs with: `⏎` opens it in the browser, and `ctrl-g` takes you to its lane. When the server does not answer, the view says so and offers to start it, to ask your agent to bring it up, or to download it.
+**Plugins.** Choose an integration to open its view. Esc returns to the plugin list after clearing any filter. OpenTimeline's shows the last seven days of stories, grouped by project, with what needs you (a `blocker`) first. On the right are a story's latest updates and the lanes it belongs with: `⏎` opens it in the browser, and `ctrl-g` takes you to its lane. When the server does not answer, the view says so and offers to start it, to ask your agent to bring it up, or to download it.
 
 Selections are careful: they follow lanes as they re-sort, selected lanes the search hides are counted ("1 not shown"), an action always names what it moves ("Move 2 lanes to"), and a move clears the selection. A test drives the real dashboard for each of these.
 
