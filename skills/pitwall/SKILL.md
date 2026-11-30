@@ -1,6 +1,6 @@
 ---
 name: pitwall
-description: Coordinate local tmux lanes with Pitwall when the user asks or the project opts in. Use for triage, handoffs and restore. Ask the user before acting on another lane.
+description: Coordinate local tmux lanes with Pitwall when the user asks or the project opts in. Use for triage and restore. Ask the user before acting on another lane.
 ---
 
 # pitwall: the fleet of agents in tmux
@@ -29,8 +29,7 @@ lane its `question` (`Allow pnpm release --tag v0.2.0?`) and `choices` (`1 Yes Â
 
 Unscoped refs are positions in the current order. Confirm the lane and list again before acting.
 
-For a handoff from your own lane, save a short note with the result, evidence and next step via
-`pitwall handoff save --here < note.md`, or use the project's scoped wrapper. Share the resulting ID with the user.
+For a handoff, use the project's OpenTimeline space. Include the current result, evidence, blockers and next action, then share the story link. Follow the project's publishing permissions.
 
 ## Report like a pit wall
 

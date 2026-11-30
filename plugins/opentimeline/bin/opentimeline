@@ -15,7 +15,6 @@ Configured by `pitwall ot connect` in ~/.config/pitwall/opentimeline (two lines:
 system seat's credential (read and signal only); it is renewed in place when the server opens its renewal window.
 A signal that cannot be delivered waits in ~/.local/state/pitwall/signals.jsonl and goes out with the next one.
 """
-import base64
 import json
 import os
 import re
@@ -274,8 +273,6 @@ def records(state, url, d, o):
         link = f"{web}/events/{last.get('eventId') or ''}"
         rec("act", sid, "open", "⏎", "Open in the browser", "The story's latest update in OpenTimeline.", "open", link)
         rec("act", sid, "copy", "y", "Copy the link", "The link to the story's latest update.", "copy", link)
-        if last.get("eventId"):
-            rec("act", sid, "handoff", "h", "Hand off this story…", "Save a local copy of its context and choose an agent.", "run", "ctrl-q")
         space = clean((s.get("space") or {}).get("name"))
         rec("side", sid, "{dim}", f"{group}{' · ' + space if space else ''} · {s.get('updates')} updates · {s.get('minutes')} min".upper())
         rec("side", sid, "{bold}{text}", clean(s.get("title")))
@@ -475,7 +472,7 @@ def read_space(verb, slug, value):
     return 0
 
 
-def conversation_context(active, event, header, allow_summary=False):
+def conversation_context(active, event, header):
     url, _, _, token = active
     path = f"/v1/events/{event}/export"
     budget = 60 * 1024
@@ -483,17 +480,7 @@ def conversation_context(active, event, header, allow_summary=False):
     cursor, snapshot = "", ""
     while True:
         query = "?" + urlencode({"snapshot": snapshot, "cursor": cursor}) if cursor else ""
-        try:
-            _, page = call(url, path + query, token)
-        except urllib.error.HTTPError as error:
-            # Older servers can still provide the freshly authorized Today summaries.
-            if not allow_summary or error.code != 404 or cursor:
-                raise
-            reply = json.loads(error.read(4096))
-            if not str(reply.get("message", "")).startswith("Route GET:"):
-                raise
-            text += b"\nFull conversation export is unavailable on this server.\n"
-            break
+        _, page = call(url, path + query, token)
         if not isinstance(page.get("markdown"), str):
             raise ValueError("invalid conversation export")
         if cursor and page.get("snapshot") != snapshot:
@@ -517,25 +504,6 @@ def conversation_context(active, event, header, allow_summary=False):
     return text
 
 
-def handoff(row):
-    active = connection()
-    url, _, _, token = active
-    _, today = call(url, "/v1/today", token)
-    story = next((s for g in today.get("groups", []) for s in g.get("stories", [])
-                  if s.get("conversationId") == row), None)
-    if not story or not story.get("changes"):
-        raise ValueError("story is unavailable")
-    changes = story["changes"]
-    event = str(uuid.UUID(changes[0]["eventId"]))
-    title = " ".join((story.get("title") or "Story").split())[:250]
-    recent = "\n".join(f"- {c.get('at', '')} · {(c.get('author') or {}).get('name', '')}: {c.get('summary', '')}"
-                       for c in changes[:2])
-    header = (f"# OpenTimeline · {title}\n\nSource: {web_origin(url)}/events/{event}\n\n"
-              f"## Recent updates\n{recent}\n")
-    text = conversation_context(active, event, header, allow_summary=True)
-    print("handoff\t" + base64.b64encode(text).decode("ascii"))
-
-
 def act(action, row, answer=""):
     if action == "connect":  # the prompt's answer: a seat token file
         path = os.path.expanduser(answer)
@@ -546,11 +514,6 @@ def act(action, row, answer=""):
                 connect([path])
             print("notice\t" + (buf.getvalue().strip().splitlines() or [""])[0])
         print("refresh")
-    elif action == "handoff":
-        try:
-            handoff(row)
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            print("notice\tOpenTimeline could not read this story")
     return 0
 
 

@@ -114,8 +114,7 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
   I slip these into the format your theme already has, so your theme stays yours.
 - **The dashboard** (`prefix Space`), one place for everything. Start typing to find a lane, a workspace or an action. A lane that asks can be answered right there with `1` `2` `3`, without leaving the dashboard. The actions you use most are one `ctrl` key away, even while you search: `ctrl-d` the worktree's diff in lumen, `ctrl-o` nvim in its folder, `ctrl-g` lazygit, `ctrl-p` its PR, `ctrl-s` write to the agent, `ctrl-w` move it to a workspace (and `undo` puts it back). `→` lists them all, with reading its whole output, interrupting or restarting the agent, and more. It opens on the lane you were in. Favorites lead the list, followed by lanes waiting for you. An asking lane shows its question on its row (`Allow pnpm release --tag v0.2.0?  1 Yes · 2 Yes, always · 3 No`), the others what their agent is on. Select a few lanes (`ctrl-v`, or type `select idle`) and `ctrl-x` closes them all, `ctrl-w` moves them, `ctrl-s` writes the same message to each.
 - **The jump** (`prefix a`) takes you to the next lane that is asking or done.
-- **Inbox** (`ctrl-z` from Lanes, or search `inbox`) collects questions, unread completions and queued handoffs across workspaces. Questions and completions are oldest first within each group. Press Enter to visit a lane or review a handoff, `1` `2` `3` to answer an asking lane, or `k` to mark a completion as read or dismiss a queued handoff from the unfiltered Inbox.
-- **Handoffs.** Press `ctrl-q` on a lane or OpenTimeline story, or use `→` then `h`. On a lane, give the work a title and write where you stopped and what comes next. Pitwall saves the note with the folder, Git branch, commit and changed paths. Search the title from Lanes, or search `handoffs` to browse all checkpoints, even after restarting tmux. The preview checks whether the saved folder still exists. If your note includes `Decision: https://…`, press `ctrl-g` in the preview to open the link. Choose an idle agent and review the handoff. Press `q` to leave it in that agent's Inbox, or `y` to stage a draft in the destination lane. When you stage from the Inbox, Pitwall checks that the same agent is still there and ready. Press Enter in the lane to send the draft.
+- **Inbox** (`ctrl-z` from Lanes, or search `inbox`) collects questions and unread completions across workspaces, oldest first within each group. Press Enter to visit a lane, `1` `2` `3` to answer an asking lane, or `k` to mark a completion as read from the unfiltered Inbox.
 - **Several agents in one window.** Each pane is its own lane (`ait.1`, `ait.2`), and the window shows the most urgent one.
 - **Names that mean something.** A window running Claude Code would show up as `2.1.323`; I name it after the agent's folder instead.
 - **Your agents survive a dead tmux.** When the tmux server dies, you see `↺ 4` the next time you start it. `prefix R` opens recoverable lanes in the dashboard. Search by workspace, tab, agent or folder. Press Enter to review the selected lane, then `y` to resume it. The preview shows the saved folder, its current branch when available and when the lane was last saved. `pitwall restore` brings back all recoverable lanes from the CLI. An agent you closed on purpose stays closed.
@@ -247,6 +246,12 @@ A plugin is a folder with a `plugin.toml` and one executable, in any language. p
 | --- | --- |
 | [opentimeline](plugins/opentimeline) | Lane states as signals in [OpenTimeline](https://github.com/mateonunez/opentimeline)'s Needs you, its stories as a dashboard view, Needs you's count in the status line, `pitwall ot` |
 
+### Handoffs in OpenTimeline
+
+Post the result, evidence, blockers and next action in the project’s OpenTimeline story and share its link. From **Plugins → OpenTimeline**, use `ctrl-y` on a story to copy the link or Enter to open it. The plugin’s seat can read stories and send lane signals. Write updates in OpenTimeline with your own account.
+
+If you used the former `pitwall handoff` command, your notes are still Markdown files under `$XDG_STATE_HOME/pitwall/handoffs` (default `~/.local/state/pitwall/handoffs`). Open them in an editor and bring any context you still need into the appropriate OpenTimeline story. The old local queue is retired.
+
 ## Commands
 
 | Command | Does |
@@ -255,9 +260,6 @@ A plugin is a folder with a `plugin.toml` and one executable, in any language. p
 | `pitwall peek @N [lines]` | The last lines of a lane |
 | `pitwall go @N` · `pitwall next` | Go to a lane · to the next one that needs you |
 | `pitwall ls --workspace NAME --json [--root DIR ...]` | Inspect one exact tmux workspace, optionally limited to directory roots. Scoped rows use pane IDs |
-| `pitwall handoff save @N < note.md` | Save a multiline note with the lane's workspace metadata. Prints a handoff ID |
-| `pitwall handoff save --here < note.md` | Save a handoff from the calling tmux pane |
-| `pitwall handoff list` · `show ID` · `stage ID @N` | Find or inspect a local handoff. `show` accepts a unique ID prefix and `stage` takes a full ID |
 | `pitwall answer @N <1\|2\|3>` · `pitwall send @N <text>` | Answer a lane that asks (never one that works) · write to a lane's agent |
 | `pitwall dash` | The dashboard, outside a popup |
 | `pitwall stats [@N]` · `--today` | Model, context and tokens per lane · today's time working and waiting on you |
@@ -277,11 +279,9 @@ A plugin is a folder with a `plugin.toml` and one executable, in any language. p
 | `pitwall demo [stop]` | A throwaway server with fake lanes |
 | `pitwall keys` | Every key |
 
-Handoffs live in `$XDG_STATE_HOME/pitwall/handoffs` (default `~/.local/state/pitwall/handoffs`). They are private Markdown files with a 64 KiB limit. To name a checkpoint from the CLI, start the note with a Markdown `# Title` heading followed by the note body. The receiving agent reads the file from that machine. The checkpoint is a note about the worktree at capture time, so the recipient should check its current Git state before continuing.
-
 ### Feature usage
 
-`pitwall features` ranks recorded use of dashboard and CLI features over UTC calendar days. A zero means no recorded use in that window since tracking began. Explicit plugin visits, actions and CLI commands are counted per plugin. Handoffs count a saved note, a successful import and a staged draft separately. Hooks, automatic refreshes and restored plugin views do not add feature events.
+`pitwall features` ranks recorded use of dashboard and CLI features over UTC calendar days. A zero means no recorded use in that window since tracking began. Explicit plugin visits, actions and CLI commands are counted per plugin. Hooks, automatic refreshes and restored plugin views do not add feature events.
 
 The logs contain feature IDs only and stay on this machine in `$XDG_STATE_HOME/pitwall/features` (default `~/.local/state/pitwall/features`). Prompts, search terms, workspace names, file paths and plugin payloads are excluded. Set `PITWALL_FEATURE_USAGE=off` in the CLI environment or `set-environment -g PITWALL_FEATURE_USAGE off` in tmux to stop recording new events. The report still reads previously recorded counts.
 

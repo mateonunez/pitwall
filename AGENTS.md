@@ -2,7 +2,7 @@
 
 Read [README.md](README.md) for the product and [CONTEXT.md](CONTEXT.md) for its words: lane, state, dashboard, ref, hook. Code, documentation and commits use English.
 
-When coordinating local agents, resuming an OpenTimeline story, or preparing a handoff, read `~/.config/pitwall/personal-agent.md` if present.
+When coordinating local agents, resuming an OpenTimeline story, or preparing a handoff, read `~/.config/pitwall/personal-agent.md` if present. Use the project's OpenTimeline story for handoff notes.
 
 ## Own the whole change
 

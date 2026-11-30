@@ -17,8 +17,6 @@
 
 PITWALL="$(cd "$(dirname "$0")" && pwd)/pitwall"
 STATS="$(dirname "$PITWALL")/pitwall-stats"
-HANDOFF="$(dirname "$PITWALL")/pitwall-handoff"
-HANDOFF_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/handoffs
 . "${PITWALL%/*}/../lib/pitwall-features.sh"
 E=$'\033'
 US=$'\037' # rows are read on this separator: a tab is whitespace to `read`, so empty fields would collapse
@@ -31,7 +29,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pitwall-dash.XXXXXX")
 NEW4=0; ((BASH_VERSINFO[0] >= 4)) && NEW4=1
 
 tick=0 cols=80 lines=24 now=0 dirty=1 load_pid='' quota_data='' sys_hist='' u_sample='' u_pid='' u_status='' u_next=0 u_day='' sig='' psig='' metrics='' metrics_for='' stats_pid='' stats_due=0 quota=''
-L_fav=() L_pending=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=()
+L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=()
 AUTO=off settings_group='' usage_query='' plugin_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
 K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=() K_groups=()
 _last_group=''
@@ -42,8 +40,6 @@ done <"${PITWALL%/*}/../lib/pitwall-settings.tsv"
 PRICE_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/pitwall/prices
 WS=() WS_bucket=() restorable=0
 S_id=() S_name=() S_dir=() S_harness=() S_at=() saved_pid='' saved_ready=0 saved_git='' saved_git_id=''
-H_id=() H_name=() handoff_id='' handoff_text='' handoff_snapshot='' handoff_source='' handoff_query='' handoff_cursor='' handoff_pane='' handoff_queued=0
-handoff_scan_pid='' handoff_title='' handoff_link='' handoff_folder=''
 I_kind=() I_ref=() I_text=() I_key=() # the list: head (a section title), lane, ws, act, cmd
 cur=0 cur_sig='' auto_pick=1 top=0                # the cursor (an item, and what it points at), the first row shown
 mode=browse                           # browse · actions · move · agent · prompt · confirm · help
@@ -51,7 +47,7 @@ query='' found='' searched=0          # the search box; with a leading /, found 
 target='' target_label=''             # what actions, move, prompts and confirmations apply to
 prompt_label='' prompt_do=''          # a prompt's question, and what ⏎ does with the answer
 follow='' notice='' pending='' back_sig='' other_sig='' first_go=''
-pa_pid='' pa_view='' pa_root='' pa_key='' pa_row=''
+pa_pid='' pa_view='' pa_root='' pa_key=''
 marks='|'                             # |pane|pane|, a set of pane ids
 preview=() spin_at=()
 view=lanes last_move='' U_w=() U_a=() U_model=() U_pct=() U_tok=() U_cache=() U_cost=() U_turns=() U_in=() U_cw=() U_cr=() U_out=() U_first=() U_last=() U_ctx=() U_raw=()
@@ -196,23 +192,19 @@ load_poll() {
 # Lanes, split once here (never while drawing). Marks on lanes that are gone are dropped, and the dashboard says so.
 # The list is rebuilt (and redrawn) only when something on it changed.
 parse() {
-  local rank state session window id since harness task transcript sid urgent dir q ch fav offer managed labels draft activity accent route bucket group draft_bg draft_fg cursor_id='' cursor_kind='' new='' kept='|' gone=0 m rest
+  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
   if [ "$mode" = browse ] && [[ $cur_sig == lane:* ]]; then
-    cursor_kind=lane
-  elif [ "$mode" = handoff ] && [[ $cur_sig == dest:* ]]; then
-    cursor_kind=dest
+    cursor_id=${L_id[${cur_sig#*:}]} cur_sig=''
   fi
-  [ -z "$cursor_kind" ] || { cursor_id=${L_id[${cur_sig#*:}]} cur_sig=''; }
-  L_fav=() L_pending=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() WS=() WS_bucket=()
-  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav offer managed labels draft activity accent route; do
-    [ "$id" = "$cursor_id" ] && cur_sig="$cursor_kind:${#L_id[@]}"
+  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() WS=() WS_bucket=()
+  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route; do
+    [ "$id" = "$cursor_id" ] && cur_sig="lane:${#L_id[@]}"
     [ "$fav" = 1 ] || fav=0
     L_fav+=("$fav")
-    L_pending+=("${offer#-}")
     L_urgent+=("$urgent") L_state+=("$state") L_session+=("$session") L_window+=("$window") L_id+=("$id") L_since+=("$since")
     L_harness+=("$harness") L_task+=("$task") L_transcript+=("$transcript") L_sid+=("$sid") L_dir+=("$dir") L_q+=("$q") L_ch+=("$ch")
     L_labels+=("$labels") L_draft+=("${draft#-}") L_activity+=("$activity") L_accent+=("$accent") L_route+=("$route")
-    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$offer$labels$draft$activity$accent$route|"
+    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route|"
   done <"$TMP/lanes"
   while IFS=$'\t' read -r bucket m; do WS+=("$m") WS_bucket+=("$bucket"); done <"$TMP/ws"
   rest=${marks#|}
@@ -277,105 +269,6 @@ saved_restore() {
   else notice="${out%%$'\n'*}"; notice=${notice:-'could not restore this lane'}; fi
   saved_start
   load_start
-  dirty=1
-}
-
-handoff_scan_start() {
-  [ "${1:-}" != force ] || rm -f "$TMP/handoff-index-stamp"
-  [ -z "$handoff_scan_pid" ] || return
-  if [ ! -d "$HANDOFF_DIR" ]; then
-    ((${#H_id[@]})) || return
-  elif [[ -f "$TMP/handoff-index-stamp" && ! "$HANDOFF_DIR" -nt "$TMP/handoff-index-stamp" ]]; then return; fi
-  (
-    # Timestamp before reading so a save during a scan invalidates the result on the next tick.
-    touch "$TMP/handoff-index-stamp"
-    "$HANDOFF" list >"$TMP/handoff-index" 2>/dev/null || rm -f "$TMP/handoff-index-stamp"
-  ) &
-  handoff_scan_pid=$!
-}
-
-handoff_scan_poll() {
-  [ -n "$handoff_scan_pid" ] && ! kill -0 "$handoff_scan_pid" 2>/dev/null || return
-  handoff_scan_pid=''
-  local id label
-  H_id=() H_name=()
-  while IFS=$'\t' read -r id label; do H_id+=("$id") H_name+=("$label"); done <"$TMP/handoff-index"
-  case $mode/$view in
-    browse/lanes | browse/handoffs)
-      if ((auto_pick)) && [ -n "$query" ] && [ "$cur_sig" = cmd:newws ]; then cur_sig=''; fi
-      build
-      ;;
-  esac
-}
-
-handoff_list() {
-  feature_use handoff-list
-  handoff_scan_start
-  view=handoffs top=0 cur_sig=''; to_browse
-}
-
-handoff_load() {
-  local note
-  if ! note=$("$HANDOFF" preview "$1" 2>&1); then notice=$note; dirty=1; return 1; fi
-  handoff_link=${note%%$'\n'*}; note=${note#*$'\n'}
-  handoff_folder=${note%%$'\n'*}
-  handoff_id=$1 handoff_text=${note#*$'\n'}
-}
-
-handoff_pick() {
-  handoff_load "$1" || return
-  handoff_source=$view handoff_cursor=${back_sig:-$cur_sig} handoff_query='' handoff_pane=''
-  if [ "$mode" = prompt ] && [ "$prompt_do" = handoff ]; then handoff_pane=$target; fi
-  [ "$mode" != browse ] || handoff_query=$query
-  query='' cur_sig='' back_sig='' top=0 target='' notice='' mode=handoff
-  build
-}
-
-handoff_back() {
-  local i
-  view=$handoff_source query=$handoff_query cur_sig=$handoff_cursor mode=browse top=0 notice='' target=''
-  if [ -n "$handoff_pane" ]; then
-    i=$(lane_of "$handoff_pane")
-    cur_sig=${i:+lane:$i}
-  fi
-  handoff_text='' handoff_id='' handoff_snapshot=''
-  build; peek
-}
-
-handoff_to() {
-  local i=$1 snapshot pane=${L_id[$1]}
-  if ! snapshot=$("$HANDOFF" recipient "$pane" 2>&1); then notice=$snapshot; dirty=1; return; fi
-  handoff_snapshot=$snapshot target=$pane target_label="${L_session[i]}/${L_window[i]}"
-  handoff_queued=0 mode=confirm prompt_do=handoff dirty=1
-  build
-}
-
-handoff_reselect() {
-  local i
-  i=$(lane_of "$target")
-  cur_sig=${i:+dest:$i} mode=handoff target=''
-  build
-}
-
-handoff_review() {
-  local i=$1 pane=${L_id[$1]}
-  handoff_load "${L_pending[i]}" || return
-  target=$pane
-  target_label="${L_session[i]}/${L_window[i]}"
-  if handoff_snapshot=$("$HANDOFF" recipient "$pane" 2>&1); then notice=''
-  else notice=$handoff_snapshot handoff_snapshot=''; fi
-  handoff_queued=1 mode=confirm prompt_do=handoff dirty=1
-  build
-}
-
-handoff_queue() {
-  if notice=$("$HANDOFF" queue "$handoff_id" "$target" "$handoff_snapshot" 2>&1); then
-    local result=$notice
-    feature_use handoff-queue
-    handoff_back
-    notice=$result
-    load_start
-  fi
   dirty=1
 }
 
@@ -641,7 +534,6 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((L_fav[$1])); then item act "unfavorite@${L_id[$1]}" 'Remove from favorites' '*'
   else item act "favorite@${L_id[$1]}" 'Add to favorites' '*'; fi
   item act "output@$1" 'Read the whole output' space
-  item act "handoff@$1" 'Create a handoff…' h
   if ((n)); then item act "write@$1" "Write the same message to $ag…" s; else item act "write@$1" 'Write to the agent…' s; fi
   item act "diff@$1" "Open the worktree's diff in lumen" d
   item act "branchdiff@$1" "Open the branch's diff against its base" D
@@ -668,7 +560,7 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
 
 # ctrl+letter runs an action on the lane under the cursor from anywhere, the search included (letters alone type).
 # Not ctrl-a ctrl-b (tmux prefixes), ctrl-e ctrl-n (moving), ctrl-h ctrl-i ctrl-j ctrl-m (backspace, tab, enter).
-CTRL_ACTS='s:write d:diff o:nvim g:lazygit p:pr w:move r:rename v:select t:worktree y:copy x:close q:handoff'
+CTRL_ACTS='s:write d:diff o:nvim g:lazygit p:pr w:move r:rename v:select t:worktree y:copy x:close'
 ctrl_key() { # ctrl_key <action ref> → $ck, the letter after ctrl, or ''
   local p code=${1%%@*}
   ck=''
@@ -760,7 +652,6 @@ ws_actions() { # ws_actions <workspace>
 VERBS='go:Go to:go open jump switch
 output:Read the whole output of:output read log less scroll
 write:Write to:write send message tell
-handoff:Create a handoff from:handoff checkpoint
 diff:Diff of the worktree of:diff changes lumen review
 branchdiff:Branch diff of:branch base
 nvim:nvim in the folder of:nvim vim edit editor
@@ -1023,7 +914,7 @@ pv_build() { # pv_build <view>: its rows under their heads (a head the search em
 }
 
 inbox_build() {
-  local i state group='' keys='' since offers=() name
+  local i state group='' keys='' since
   for ((i = 0; i < ${#L_id[@]}; i++)); do
     state=${L_state[i]}
     case $state in asking | done) ;; *) continue ;; esac
@@ -1031,12 +922,7 @@ inbox_build() {
     since=${L_since[i]}
     keys+="$state ${since:-$now} $i"$'\n'
   done
-  for ((i = 0; i < ${#L_id[@]}; i++)); do
-    [ -n "${L_pending[i]}" ] || continue
-    name="${L_session[i]}/${L_window[i]}"
-    matches "$name handoff ${L_harness[i]}" && offers+=("$i")
-  done
-  if [ -z "$keys" ] && ((!${#offers[@]})); then
+  if [ -z "$keys" ]; then
     section 'INBOX'
     if [ -n "$query" ]; then item info '' '  No matching lanes'; else item info '' '  You are all caught up'; fi
     return
@@ -1049,22 +935,6 @@ inbox_build() {
     fi
     lane_item "$i"
   done < <(printf '%s' "$keys" | LC_ALL=C sort -s -k1,1 -k2,2n)
-  if ((${#offers[@]})); then
-    section 'HANDOFFS'
-    for i in "${offers[@]}"; do
-      item queued "${L_id[i]}" "${L_session[i]}/${L_window[i]}" "$i"
-    done
-  fi
-
-}
-
-handoff_results() {
-  local i added=0
-  for ((i = 0; i < ${#H_id[@]}; i++)); do
-    matches "${H_name[i]} ${H_id[i]}" || continue
-    if ((!added)); then section 'SAVED HANDOFFS'; added=1; fi
-    item handoff "${H_id[i]}" "${H_name[i]}"
-  done
 }
 
 setting_info() { # the selected catalogue entry, or a named custom resume command
@@ -1147,13 +1017,6 @@ build() {
           else t='No recoverable lanes'; fi
           info "  ${DIM}$t${R}" "$((2 + ${#t}))"
         fi
-      elif [ "$view" = handoffs ]; then
-        handoff_results
-        if ((!${#I_kind[@]})); then
-          section 'SAVED HANDOFFS'
-          if [ -n "$handoff_scan_pid" ]; then item info '' '  Reading saved handoffs…'
-          else item info '' '  No matching handoffs'; fi
-        fi
       elif [ "$view" = inbox ]; then inbox_build
       elif [ "$view" = settings ]; then settings_rows
       elif [ "$view" = integrations ]; then plugins_rows
@@ -1205,7 +1068,6 @@ build() {
         if ((restorable)); then section 'TO RESTORE'; item cmd restore "Find a recoverable lane ($restorable)" s; fi
         section 'COMMANDS'
         item cmd inbox 'Open Inbox' ''
-        item cmd handoffs 'Open saved handoffs' ''
         item cmd settings 'Open Settings' ''
         item cmd integrations 'Open Plugins' ''
         item cmd newws 'New workspace…' c
@@ -1223,7 +1085,6 @@ build() {
       else
         lower "$query"
         [ "$lo" = inbox ] && item cmd inbox 'Open Inbox' ''
-        [ "$lo" = handoffs ] && item cmd handoffs 'Open saved handoffs' ''
         case $lo in config | settings) item cmd settings 'Open Settings' '' ;; esac
         [ "$lo" != plugins ] || item cmd integrations 'Open Plugins' ''
         [ "$lo" != usage ] || item cmd usage 'Open Usage' ''
@@ -1237,7 +1098,6 @@ build() {
           # shellcheck disable=SC2086 # the indices are words
           for i in $(sorted $shown); do lane_item "$i"; [ -z "$first" ] && first=$i; done
         fi
-        handoff_results
         shown=''
         for w in ${WS[@]+"${WS[@]}"}; do matches "$w" && shown+="$w$US"; done
         if [ -n "$shown" ]; then section 'WORKSPACES'; while [ -n "$shown" ]; do item ws "${shown%%"$US"*}"; shown=${shown#*"$US"}; done; fi
@@ -1284,24 +1144,6 @@ build() {
       section "MOVE ${target_label} TO"
       for w in ${WS[@]+"${WS[@]}"}; do { [ -z "$query" ] || matches "$w"; } && item ws "$w"; done
       [ -n "$query" ] && case "$US${WS[*]-}$US" in *[[:space:]$US]"$query"[[:space:]$US]*) ;; *) item cmd "movenew" "New workspace «$query»" '⏎' ;; esac
-      ;;
-    handoff)
-      section 'STAGE HANDOFF FOR'
-      for ((i = 0; i < ${#L_id[@]}; i++)); do
-        case ${L_state[i]} in idle | done) ;; *) continue ;; esac
-        [ -n "${L_sid[i]}" ] && matches "${L_session[i]} ${L_window[i]} ${L_harness[i]}" && item dest "$i"
-      done
-      if ((${#I_kind[@]} == 1)); then item info '' '  No matching idle agents'; fi
-      ;;
-    confirm)
-      if [ "$prompt_do" = handoff ]; then
-        section 'RECIPIENT'
-        info "  ${TEXT}${target_label:0:$((cols * 48 / 100 - 4))}${R}" 0
-        if [ -n "$handoff_snapshot" ]; then
-          info "  ${MUTED}y puts a draft in this lane.${R}" 0
-          info "  ${MUTED}Press Enter there to send it.${R}" 0
-        fi
-      fi
       ;;
     agent)
       section "NEW LANE IN ${target_label}"
@@ -1462,7 +1304,7 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       elif [ "$view" = settings ]; then line="  ${BOLD}${MUTED}${u}${R}"
       else upper "$u"; line="  ${DIM}${u}${R}"; plain=$((2 + ${#u})); fi
       ;;
-    lane | dest)
+    lane)
       local workspace=${L_session[ref]}
       [ -z "${L_route[ref]}" ] || workspace+=" → ${L_route[ref]}"
       style "${L_state[ref]}" "${L_urgent[ref]}"
@@ -1541,7 +1383,7 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       ctrl_key "$ref"
       if [ "$mode" = actions ]; then meta=${I_key[$1]}${ck:+  ^$ck}; elif [ -n "$ck" ]; then meta="^$ck"; else meta=${I_key[$1]}; fi
       ;;
-    cmd | handoff) hl "$t"; line="  ${MUTED}+${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t})); meta=${I_key[$1]} ;;
+    cmd) hl "$t"; line="  ${MUTED}+${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t})); meta=${I_key[$1]} ;;
     nav)
       if [[ $ref = plugin@* ]]; then
         local plugin_index=${ref#plugin@}
@@ -1569,11 +1411,6 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       ((${#t} > n)) && t="${t:0:n-1}…"
       hl "$t"
       line="  ${MUTED}${marker}${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
-      ;;
-    queued)
-      t=${t:0:$((w - 15))}
-      hl "$t"; line="  ${BLUE}↪${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
-      meta=${L_state[${I_key[$1]}]}
       ;;
   esac
   if [ -n "$meta" ]; then
@@ -1781,24 +1618,6 @@ side() { # side <width> → R_lines (array of drawn lines)
     elif ((!detail)); then setting_copy 'Add a plugin with pitwall plugin add.'; fi
     return
   fi
-  if [ "$mode" = handoff ] || { [ "$mode" = confirm ] && [ "$prompt_do" = handoff ]; }; then
-    R_lines+=("${BOLD}CONTEXT TO STAGE${R}" '')
-    [ -z "$handoff_folder" ] || R_lines+=("${MUTED}$handoff_folder${R}")
-    if ((w > 0)); then
-      local part
-      while IFS= read -r t && ((${#R_lines[@]} < body)); do
-        while ((${#t} > w && ${#R_lines[@]} < body)); do
-          part=${t:0:w}
-          [[ $part == *' '* ]] && [ "${t:w:1}" != ' ' ] && part=${part% *}
-          # Keep moving even for a line indented by one space.
-          [ -n "$part" ] || part=${t:0:w}
-          R_lines+=("$part"); t=${t#"$part"}; t=${t# }
-        done
-        ((${#R_lines[@]} < body)) && R_lines+=("$t")
-      done <<<"$handoff_text"
-    fi
-    return
-  fi
   if pinned_view; then
     if [ "$view" = "p$detail" ] && ((PV_stale[v])); then R_lines+=("${DIM}${PV_hint[v]}${R}"); fi
     for j in ${PV_lines[v]}; do plugin_side_line "$j"; done
@@ -1806,10 +1625,6 @@ side() { # side <width> → R_lines (array of drawn lines)
     elif [ "$k" = prow ] || [ "$k" = cmd ]; then R_lines+=('' "${DIM}SELECTED${R}"); fi
   fi
   case $k in
-    handoff) R_lines+=("${BOLD}${I_text[cur]:0:w}${R}" '' "${DIM}⏎ Open this handoff to review it${R}") ;;
-    queued)
-      R_lines+=("${BOLD}HANDOFF FOR ${I_text[cur]}${R}" '' "${DIM}⏎ Review the handoff${R}")
-      ;;
     saved)
       i=${I_key[cur]}
       upper "${S_name[i]}"; R_lines+=("${BOLD}${u}${R}")
@@ -1896,8 +1711,6 @@ side() { # side <width> → R_lines (array of drawn lines)
         answer) say "Sends the number to the agent's question, as if you typed it there." ;;
         output) say "The lane's last 3000 lines in less: / searches, q comes back." ;;
         write) say "Types your message into the agent and sends it." ;;
-        handoff) say "Save your note with the source branch and changed files, then choose an agent." ;;
-        handoffs) say "Open a saved lane checkpoint or imported story." ;;
         diff) say "lumen on what changed in the lane's worktree; quit it to come back." ;;
         branchdiff) say "lumen on the branch's commits since its base (origin's default branch)." ;;
         nvim) say "A new tab next to the lane, nvim in its folder." ;;
@@ -1922,7 +1735,7 @@ side() { # side <width> → R_lines (array of drawn lines)
         up) say "pitwall up ${ref#up@}: brings back the tabs that are missing (agents resume their last session), keeps the rest, then takes you there." ;;
         upsave) say "Writes ~/.config/pitwall/up/$(here_ws).toml from its tabs: each one's folder, agent or running command. Then «up» brings it back any time." ;;
         selstate) say "Adds every lane in that state to the selection: then ctrl-x closes them, ctrl-w moves them." ;;
-        inbox) say "Questions, unread completions and handoffs from every workspace." ;;
+        inbox) say "Questions and unread completions from every workspace." ;;
         settings) say "Customize the dashboard and try Feature Previews." ;;
         usage) say "Session activity, context, tokens and estimated cost." ;;
         integrations) say "View and manage installed integrations." ;;
@@ -1948,7 +1761,6 @@ draw_help() {
     'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
     'ctrl+key:an action at once, even while you search: ctrl-s write · ctrl-d diff · ctrl-o nvim · ctrl-g lazygit' \
     ':ctrl-p PR · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close' \
-    'ctrl-q:create a handoff from a lane or import the selected story' \
     '*:add or remove the highlighted lane from favorites (search empty, or in its actions)' '1 2 3:answer the lane under the cursor when it asks (search empty)' 'space:read its whole output (search empty)' \
     'in actions:n e to move, and a letter: also D branch diff · M move and go · a new lane · i interrupt · R restart' \
     'page up · down:move by a screen of results' \
@@ -1970,8 +1782,6 @@ draw_help() {
 
 footer() {
   local foot_line='' foot_width=2 picked hidden i
-  local source_key=''
-  [ -z "$handoff_link" ] || source_key='ctrl-g:open source link'
   F_lines=()
   [ -z "$notice" ] || footer_note "$notice" "$AMBER"
   marks_n; picked=$mc
@@ -1994,12 +1804,6 @@ footer() {
       if [ "$view" = restore ]; then
         if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' 'ctrl-n e:down up' "esc:$esc_does"
         else chips "esc:$esc_does"; fi
-      elif [ "$view" = handoffs ] || [ "${I_kind[cur]-}" = handoff ]; then
-        local open_inbox=''
-        [ "$view" != lanes ] || open_inbox=$inbox_key
-        if [ "${I_kind[cur]-}" = handoff ]; then
-          chips '⏎:open handoff' ${open_inbox:+"$open_inbox"} 'ctrl-n e:down up' "esc:$esc_does"
-        else chips "esc:$esc_does"; fi
       elif [ "$view" = inbox ]; then
         local review=''
         if [ "${I_kind[cur]-}" = lane ]; then
@@ -2007,9 +1811,6 @@ footer() {
             if [ "${L_state[${I_ref[cur]}]}" = asking ]; then review='1 2 3:answer'; else review='k:mark as read'; fi
           fi
           chips ${review:+"$review"} '⏎:go' '→:actions' 'ctrl-n e:down up' "esc:$esc_does"
-        elif [ "${I_kind[cur]-}" = queued ]; then
-          [ -n "$query" ] || review='k:dismiss'
-          chips '⏎:review handoff' ${review:+"$review"} 'ctrl-n e:down up' "esc:$esc_does"
         else chips "esc:$esc_does"; fi
       elif [ "$view" = settings ] || [ "$view" = integrations ]; then
         case ${I_kind[cur]-} in
@@ -2036,7 +1837,7 @@ footer() {
           [ "${L_state[${I_ref[cur]}]}" != asking ] || answer_key='1 2 3:answer'
           read_key='space:output'
         fi
-        chips ${answer_key:+"$answer_key"} '⏎:go' 'ctrl-q:create handoff' "$inbox_key" '→:actions' "tab:$nvl" "$prev_view" "$read_key" "esc:$esc_does"
+        chips ${answer_key:+"$answer_key"} '⏎:go' "$inbox_key" '→:actions' "tab:$nvl" "$prev_view" "$read_key" "esc:$esc_does"
       else chips '⏎:go / run' '→:actions' "$inbox_key" "esc:$esc_does" "tab:$nvl" "$prev_view" 'ctrl-n e:down up' 'ctrl+key:act'; fi
       ;;
     actions) chips 'n e:down up' '⏎:run' 'a letter:direct' 'tab:next view' 'shift-tab:previous view' 'esc:back' ;;
@@ -2048,18 +1849,9 @@ footer() {
     setting-text) chips '⏎:save' 'esc:cancel' 'ctrl-u:clear' 'ctrl-d:default' ;;
     setting-profile) chips '⏎:choose agent' 'esc:cancel' 'ctrl-u:clear' ;;
     move) chips 'ctrl-n e:down up' '⏎:move here' 'esc:back' ;;
-    handoff) chips '⏎:review recipient' 'ctrl-o:open full handoff' ${source_key:+"$source_key"} 'ctrl-n e:down up' 'esc:back' ;;
     agent) chips 'n e:down up' '⏎:open' 'esc:back' ;;
     prompt) chips '⏎:confirm' 'esc:cancel' ;;
-    confirm)
-      if [ "$prompt_do" != handoff ]; then chips "y:yes, $target_label" 'esc:no'
-      else
-        local stage_key='' queue_key=''
-        [ -z "$handoff_snapshot" ] || stage_key="y:stage draft for $target_label"
-        ((handoff_queued)) || queue_key='q:leave in Inbox'
-        chips ${stage_key:+"$stage_key"} ${queue_key:+"$queue_key"} 'ctrl-o:open full handoff' ${source_key:+"$source_key"} 'esc:back'
-      fi
-      ;;
+    confirm) chips "y:yes, $target_label" 'esc:no' ;;
   esac
   F_lines+=("  $foot_line")
 }
@@ -2069,7 +1861,7 @@ draw() {
   [ "$mode" = help ] && { draw_help; return; }
   local out row y lw=$((cols * 48 / 100)) rw i c_ask=0 c_done=0 c_work=0 c_idle=0 body body_start=6 n box hint label footer_top F_lines=()
   case ${I_kind[cur]-} in
-    lane | dest) selection_palette "${L_accent[${I_ref[cur]}]}" ;;
+    lane) selection_palette "${L_accent[${I_ref[cur]}]}" ;;
     *) selection_palette '' ;;
   esac
   [ "$view" = settings ] && ((lw > 46)) && lw=46
@@ -2114,32 +1906,26 @@ draw() {
   [ -n "$right" ] && ((cols - ${#right} > 14 + tl + count_width)) && out+="${E}[1;$((cols - ${#right} - 1))H${MUTED}${right}${R}"
   fill "$cols" ─; out+=$'\n'"${LINE}${fl}${R}"$'\n'
   # The search box: amber while it takes your typing.
-  box=$DIM label='❯' hint='lanes · handoffs · workspaces'
+  box=$DIM label='❯' hint='lanes · workspaces'
   [ -n "$plugin_name" ] && hint="$plugin_name · ${PV_hint[${view#p}]:-filter items}"
   [ "$view" = usage ] && hint="Usage · ${u_status:-find sessions: lane, workspace, agent, model}"
   [ "$view" = restore ] && hint='find a recoverable lane'
-  [ "$view" = handoffs ] && hint='find a saved handoff'
   [ "$view" = inbox ] && hint='Inbox · filter lanes'
   [ "$view" = settings ] && hint="Settings · ${settings_group:+$settings_group · }find a setting"
   [ "$view" = integrations ] && hint='Plugins · find an integration'
   case $mode in
     browse) box=$AMBER; [ "${view:0:1}" = p ] && pv_commands "${view#p}" && box=$DIM hint="$plugin_name · each command has its key" ;;
     move) box=$AMBER label='move to ❯' hint='type a workspace; a new name makes one' ;;
-    handoff) box=$AMBER label='to ❯' hint='filter idle agents' ;;
     prompt) box=$AMBER label="$prompt_label ❯" hint='⏎ confirm · esc cancel' ;;
     setting) setting_info "$editing_setting"; label=$setting_title hint='Edit setting' ;;
     setting-text) box=$AMBER label='Value ❯' hint='Edit setting' ;;
     setting-profile) box=$AMBER label='Agent name ❯' hint='Find a resume command' ;;
-    confirm)
-      if [ "$prompt_do" = handoff ]; then label='Review handoff' hint='esc back'
-      else hint='esc to go back to the search'; fi
-      ;;
-    actions | agent) hint='esc to go back to the search' ;;
+    actions | agent | confirm) hint='esc to go back to the search' ;;
   esac
   ((${#hint} <= cols / 2)) || hint="${hint:0:cols/2-1}…"
   local inner=$((cols - 6)) q=$query cursor='' right_of_cursor=''
   case $mode in
-    browse | move | handoff | prompt) cursor="${AMBER}▏${R}" ;;
+    browse | move | prompt) cursor="${AMBER}▏${R}" ;;
     setting-text | setting-profile)
       local room=$((inner - ${#label} - ${#hint} - 6)) start=0
       ((room < 3)) && room=3
@@ -2180,7 +1966,7 @@ draw() {
     out+="${E}[${y};1H"
     if ((i < ${#I_kind[@]})); then
       row "$i" "$lw"
-      if ((i == cur)) && { [ "$mode" != confirm ] || [ "$prompt_do" != handoff ]; } &&
+      if ((i == cur)) &&
         { [ "$view" != settings ] && [ "$view" != integrations ] || selectable "$i"; }; then
         fill $((lw - plain - 1 > 0 ? lw - plain - 1 : 0)) ' '
         line=${line//"$DIM"/$MUTED}
@@ -2386,8 +2172,6 @@ act() { # act <ref>: what an action or a command does
       to_browse
       ;;
     write) target=${L_id[arg]}; upper "${L_window[arg]}"; ask "to $u" '' write ;;
-    handoff) target=${L_id[arg]}; ask 'handoff title' '' handoff-title ;;
-    handoffs) handoff_list ;;
     interrupt) tmux send-keys -t "${L_id[arg]}" Escape; notice="interrupted ${L_window[arg]}"; to_browse ;;
     restart)
       [ -n "${L_sid[arg]}" ] && cmd=$("$PITWALL" _resume-cmd "${L_harness[arg]}" "${L_sid[arg]}" 2>/dev/null)
@@ -2536,7 +2320,7 @@ pv_run() { # pv_run <action> [answer] [keep]: send the action without holding up
   pv_action_poll
   if [ -n "$pa_pid" ]; then notice='Waiting for the current plugin action…'; dirty=1; return; fi
   feature_use "${PV_id[v]-}" action
-  pa_view=$v pa_root=$v pa_key='' pa_row=${A_row[x]}
+  pa_view=$v pa_root=$v pa_key=''
   if ((v == detail)); then pa_root=${detail_tab#p} pa_key=$detail_key; fi
   PITWALL="$PITWALL" "${PV_run[v]}" act "${A_id[x]}" "${A_row[x]}" "${2-}" </dev/null >"$TMP/action" 2>/dev/null &
   pa_pid=$!
@@ -2546,8 +2330,8 @@ pv_run() { # pv_run <action> [answer] [keep]: send the action without holding up
 
 pv_action_poll() {
   [ -n "$pa_pid" ] && ! kill -0 "$pa_pid" 2>/dev/null || return
-  local verb arg id ok=0
-  if wait "$pa_pid"; then notice='' ok=1; else notice='Plugin action failed'; fi
+  local verb arg
+  if wait "$pa_pid"; then notice=''; else notice='Plugin action failed'; fi
   pa_pid='' dirty=1
   while IFS=$'\t' read -r verb arg; do
     case $verb in
@@ -2558,42 +2342,18 @@ pv_action_poll() {
           [ "$detail_tab" = "p$pa_root" ] && [ "$detail_key" = "$pa_key" ]; then pv_request "$detail"; fi ;;
       open) opener "$arg" ;;
       copy) tmux set-buffer -- "$arg"; command -v pbcopy >/dev/null && printf '%s' "$arg" | pbcopy ;;
-      handoff)
-        ((ok)) || continue
-        if id=$(printf '%s' "$arg" | "$HANDOFF" import 2>&1); then
-          feature_use handoff-import
-          handoff_scan_start force
-          if [ "$mode" = browse ] && [ "$view" = "p$pa_view" ] &&
-            [ "${I_kind[cur]-}" = prow ] && [ "${P_id[${I_ref[cur]}]}" = "$pa_row" ]; then handoff_pick "$id"
-          else notice='Handoff saved · open saved handoffs'; fi
-        else notice=$id; fi
-        ;;
     esac
   done <"$TMP/action"
 }
 
 answer() { # ⏎ in a prompt
-  local v=$query ws dir pane id recipients=()
+  local v=$query ws dir pane recipients=()
   case $prompt_do in
     label-add | label-remove)
       read -r -a recipients <<<"$target"
       if notice=$("$PITWALL" _label "${prompt_do#label-}" "$v" "${recipients[@]}" 2>&1); then marks='|'
       else dirty=1; return; fi
       load_obsolete=1
-      ;;
-    handoff-title)
-      [[ $v = *[![:space:]]* ]] || v=''
-      if ((${#v} > 120)); then notice='handoff title exceeds 120 characters'; dirty=1; return; fi
-      handoff_title=$v notice=''
-      ask 'handoff note' '' handoff
-      return
-      ;;
-    handoff)
-      if [[ $v != *[![:space:]]* ]]; then notice='add a handoff note first'; dirty=1; return; fi
-      if id=$({ [ -z "$handoff_title" ] || printf '# %s\n\n' "$handoff_title"; printf '%s' "$v"; } | "$HANDOFF" save-lane "$target" 2>&1); then
-        feature_use handoff-create; handoff_scan_start force; handoff_pick "$id"
-      else notice=$id; dirty=1; fi
-      return
       ;;
     rename) [ -n "$v" ] && tmux rename-window -t "$target" -- "$v" && feature_use rename-lane; notice="tab renamed: $v" ;;
     wsrename) [ -n "$v" ] && "$PITWALL" ws rename "$target" "${v//[^A-Za-z0-9._-]/-}" >/dev/null 2>&1; notice="workspace renamed: $v" ;;
@@ -2639,19 +2399,8 @@ answer() { # ⏎ in a prompt
 }
 
 confirmed() { # y in a confirmation
-  local pane cmd dir stage=stage
+  local pane cmd dir
   case $prompt_do in
-    handoff)
-      [ -n "$handoff_snapshot" ] || return
-      ((handoff_queued)) && stage=stage-queued
-      if notice=$("$HANDOFF" "$stage" "$handoff_id" "$target" "$handoff_snapshot" 2>&1); then
-        feature_use handoff-stage
-        tmux switch-client -t "$target" \; select-window -t "$target" \; select-pane -t "$target" \; display-message "$notice"
-        exit 0
-      fi
-      if ((handoff_queued)); then dirty=1; return; fi
-      handoff_reselect; return
-      ;;
     restore) mode=browse; saved_restore "$target"; target=''; return ;;
     close) tmux kill-pane -t "$target" 2>/dev/null && feature_use close-lane; notice='lane closed' ;;
     closesel) feature_use close-lane; selected; for i in ${sel[@]+"${sel[@]}"}; do tmux kill-pane -t "${L_id[i]}" 2>/dev/null; done; marks='|' notice="${#sel[@]} lanes closed" ;;
@@ -2720,10 +2469,6 @@ enter() { # ⏎: the obvious thing for what is under the cursor
     else save_setting "$setting_draft"; fi
     return
   fi
-  if [ "$mode" = browse ] && [ "$view" = lanes ]; then
-    handoff_scan_poll
-    if ((auto_pick)) && [ -n "$query" ] && [ "$cur_sig" = cmd:newws ] && [ -n "$handoff_scan_pid" ]; then return; fi
-  fi
   case ${I_kind[cur]-} in
     setting)
       setting_info "${I_ref[cur]}"
@@ -2748,9 +2493,6 @@ enter() { # ⏎: the obvious thing for what is under the cursor
       ;;
     choice) save_setting "${I_ref[cur]}" ;;
     lane) [ "$mode" = move ] || jump "${I_ref[cur]}" ;;
-    dest) handoff_to "${I_ref[cur]}" ;;
-    handoff) handoff_pick "${I_ref[cur]}" && feature_use handoff-open ;;
-    queued) handoff_review "${I_key[cur]}" ;;
     saved)
       target=${I_ref[cur]}; upper "${I_text[cur]}"; target_label="restore $u"
       mode=confirm prompt_do=restore dirty=1
@@ -2808,13 +2550,8 @@ back() { # esc: one layer at a time
       else exit 0; fi
       ;;
     help) mode=browse dirty=1 ;;
-    handoff) if [ -n "$query" ]; then query='' cur_sig=''; build; else handoff_back; fi ;;
     confirm)
       case $prompt_do in
-        handoff)
-          if ((handoff_queued)); then mode=browse cur_sig="queued:$target" target='' notice='' dirty=1; build
-          else handoff_reselect; fi
-          ;;
         restore) mode=browse target='' dirty=1 ;;
         *) to_browse ;;
       esac
@@ -2863,7 +2600,6 @@ draw
 peek
 stats_start
 for ((x = 0; x < ${#PV_name[@]}; x++)); do pv_start "$x"; done
-handoff_scan_start
 while :; do
   if ((dirty)); then { ((NEW4)) && read -t 0; } || draw; else spin; fi
   k=''
@@ -2878,11 +2614,9 @@ while :; do
     load_poll
     usage_poll
     saved_poll
-    handoff_scan_poll
     [ "$view" = usage ] && ((now >= u_next)) && usage_start
     if ((tick % RELOAD == 0)); then
       load_start
-      handoff_scan_start
       ((meter_running)) && dirty=1
       peek
       ((tick % (RELOAD * 5) == 0)) && stats_start # metrics every ~5 s
@@ -2943,12 +2677,6 @@ while :; do
   if [ ${#k} = 1 ] && [[ $k == [[:cntrl:]] ]] && [ "$k" != $'\b' ]; then # ctrl+letter: an action, even mid-search
     printf -v o '%d' "'$k"
     if ((o >= 1 && o <= 26)); then
-      if [ "$mode" = handoff ] || { [ "$mode" = confirm ] && [ "$prompt_do" = handoff ]; }; then
-        case $o in
-          7) [ -z "$handoff_link" ] || opener "$handoff_link"; continue ;;
-          15) printf '%s\n' "$handoff_text" >"$TMP/handoff"; run_inline less "$TMP/handoff"; continue ;;
-        esac
-      fi
       if ((o == 26)) && [ "$mode" = browse ] && [ "$view" = lanes ]; then act inbox; continue; fi
       if ((o == 21)) && [ "$mode:$view" = browse:lanes ]; then query='up ' cur_sig='' top=0; build; continue; fi # ctrl-u: the recipes
       if ((o == 6)) && [ "$mode:$view" = browse:lanes ]; then # ctrl-f: lanes by workspace, or by state; remembered
@@ -2962,11 +2690,7 @@ while :; do
   # With the search empty some keys act at once: 1 2 3 answer an asking lane, space reads its output; in a plugin
   # view that lists only commands (its source is down, say), the letters of its commands run them.
   if [ "$mode" = browse ] && [ -z "$query" ]; then
-    if [ "$k" = k ] && [ "${I_kind[cur]-}" = queued ]; then
-      i=${I_key[cur]}
-      notice=$("$HANDOFF" dismiss "${L_pending[i]}" "${L_id[i]}" 2>&1)
-      load_start; dirty=1; continue
-    elif { [ "$view" = lanes ] || [ "$view" = inbox ]; } && [ "${I_kind[cur]-}" = lane ]; then
+    if { [ "$view" = lanes ] || [ "$view" = inbox ]; } && [ "${I_kind[cur]-}" = lane ]; then
       case $k in
         k) if [ "$view" = inbox ] && [ "${L_state[${I_ref[cur]}]}" = done ]; then act "read@${I_ref[cur]}"; continue; fi ;;
         '*') i=${I_ref[cur]}; if ((L_fav[i])); then act "unfavorite@${L_id[i]}"; else act "favorite@${L_id[i]}"; fi; continue ;;
@@ -2979,7 +2703,7 @@ while :; do
     fi
   fi
   case $mode in
-    browse | move | handoff | prompt) # the search box takes the typing
+    browse | move | prompt) # the search box takes the typing
       case $k in
         $'\x7f' | $'\b') query=${query%?} searched=0 ;;
         '?') if [ "$mode" = browse ] && [ -z "$query" ]; then mode=help dirty=1; continue; fi; query+=$k ;;
@@ -3006,7 +2730,6 @@ while :; do
     confirm)
       case $k in
         y | Y) confirmed ;;
-        q) if [ "$prompt_do" = handoff ] && ((!handoff_queued)); then handoff_queue; else back; fi ;;
         *) back ;;
       esac
       ;;
