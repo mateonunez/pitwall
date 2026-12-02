@@ -70,6 +70,7 @@ settings_apply() {
       [ "$value" != off ] || tmux set -gu @pitwall_sys_hist \; set -gu @pitwall_system \; set -gu @pitwall_system_short ;;
     idle-after) tmux run-shell -b "'$DIR/bin/pitwall' _route" ;;
     review-after) review_restart_visible ;;
+    restore-autosave | restore-retention-days) tmux run-shell -b "'$DIR/bin/pitwall' _restore-checkpoint" ;;
     automanaged)
       [ "$value" != on ] || tmux run-shell -b "'$DIR/bin/pitwall' _route"
       review_restart_visible ;;

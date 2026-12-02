@@ -251,7 +251,7 @@ follow() {
     while IFS="$TAB" read -r sid sname widx wname pidx; do
       f="$STATE/lanes/$sid"
       [ -n "$sid" ] && [ -f "$f" ] || continue
-      awk -F '\t' -v OFS='\t' -v s="$sname" -v w="$widx" -v n="$wname" -v p="$pidx" '{ $4 = s; $5 = w; $6 = n; $7 = p; print }' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+      awk -F '\t' -v OFS='\t' -v s="$sname" -v w="$widx" -v n="$wname" -v p="$pidx" '{ $4 = s; $5 = w; $6 = n; $7 = p; print }' "$f" >"$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
     done
 }
 
@@ -656,12 +656,22 @@ cmd__escalate() {
 
 # --- save and restore --------------------------------------------------------------------------------------
 
+restore_active() { tmux list-panes -a -f '#{?pane_dead,0,1}' -F '#{@pitwall_session}' 2>/dev/null || true; }
+restore_retention() {
+  days=$(tmux show -gqv @pitwall-restore-retention-days 2>/dev/null || true)
+  case $days in '' | *[!0-9]*) days=30 ;; esac
+  [ "$days" -le 2147483647 ] 2>/dev/null || days=30
+  printf '%s' "$days"
+}
+restore_data() {
+  PITWALL_RESTORE_ACTIVE="$(restore_active)" python3 -I "$DIR/lib/pitwall_restore.py" "$1" "$STATE/lanes" "$(restore_retention)" "$2"
+}
+
 # Saved lanes, newest record per pane, as: harness sid cwd session window-index window pane server updated.
 records() {
   [ -d "$STATE/lanes" ] || return 0
-  find "$STATE/lanes" -type f -mtime +14 -delete 2>/dev/null # two weeks is long enough to come back for
-  cat "$STATE/lanes"/* 2>/dev/null | awk 'NF' | sort -t "$TAB" -k9,9nr |
-    awk -F '\t' '
+  restore_data list status |
+    awk -F '\t' -v view="${1:-available}" '
       BEGIN { OFS = FS }
       {
         routed = $5 ~ /^[0-9]+@[0-9]+$/
@@ -688,7 +698,8 @@ records() {
             }
             $5 = assigned[key]
           }
-          print
+          if (view == "status") print
+          else if ($10 == "available") { NF = 9; print }
         }
       }' | sort -t "$TAB" -k4,4 -k5,5n -k7,7n
 }
@@ -699,10 +710,11 @@ server_pid() { tmux display -p '#{pid}' 2>/dev/null || echo none; }
 # on purpose, so it stays closed unless you ask with --all.
 cmd_saved() {
   server=$(server_pid)
-  running=$(tmux list-panes -a -F '#{@pitwall_session}' 2>/dev/null || true)
+  running=$(restore_active)
   now=$(date +%s)
-  records | while IFS="$TAB" read -r harness sid cwd sname widx wname pidx rserver updated; do
+  records status | while IFS="$TAB" read -r harness sid cwd sname widx wname pidx rserver updated availability; do
     if printf '%s\n' "$running" | grep -qx "$sid"; then status=running
+    elif [ "$availability" = unavailable ]; then status=unavailable
     elif [ "$rserver" = "$server" ]; then status=closed
     else status=restorable; fi
     printf '%-10s %-24s %-7s %5s  %s  %s\n' "$status" "$sname:$widx.$pidx $wname" "$harness" \
@@ -730,7 +742,7 @@ is_shell() { case $1 in zsh | -zsh | bash | -bash | fish | sh | -sh | login) ret
 restore_plan() (
   mode=$1 wanted=${2:-}
   server=$(server_pid)
-  running=$(tmux list-panes -a -F '#{@pitwall_session}' 2>/dev/null || true)
+  running=$(restore_active)
   records | PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" '
     BEGIN { n = split(ENVIRON["PITWALL_RESTORE_ACTIVE"], list, "\n"); for (i = 1; i <= n; i++) active[list[i]] = 1 }
     NF >= 9 && $2 ~ /^[A-Za-z0-9:_.-]+$/ && !active[$2] &&
@@ -745,27 +757,37 @@ cmd_restore() (
   fi
   case $mode in
     --count | --list | --dry) ;;
-    *) route_lock || return 1 ;; # keep the panes of each saved tab together while restoring
+    *) feature_use restore-attempt; route_lock || return 1 ;; # keep the panes of each saved tab together while restoring
   esac
   plan=$(restore_plan "$mode" "$wanted")
   if [ "$mode" = --list ]; then [ -z "$plan" ] || printf '%s\n' "$plan"; return 0; fi
   count=$(printf '%s\n' "$plan" | awk 'NF' | wc -l | tr -d ' ')
   if [ "$mode" = --count ]; then echo "$count"; return; fi
   if [ "$count" = 0 ]; then
-    if [ "$mode" = --one ]; then echo "pitwall: this lane is no longer recoverable"; return 1; fi
+    if [ "$mode" = --one ]; then
+      if restore_data list unavailable | awk -F '\t' -v id="$wanted" '$2 == id { found = 1 } END { exit !found }'; then
+        feature_use restore-unavailable
+      else
+        feature_use restore-failed
+      fi
+      echo "pitwall: this lane is no longer recoverable"; return 1
+    fi
+    [ "$mode" = --dry ] || feature_use restore-empty
     echo "pitwall: nothing to restore"; return
   fi
 
   used='' restored=0
   while IFS="$TAB" read -r harness sid cwd sname widx wname pidx _server _updated; do
     cmd=$(resume_cmd "$harness" "$sid") || { echo "skip  $sname:$widx $wname: unknown agent $harness"; continue; }
-    if [ "$mode" = --one ]; then
-      [ -d "$cwd" ] || { echo "pitwall: saved folder no longer exists"; return 1; }
-    else
+    if [ ! -d "$cwd" ]; then
+      [ "$mode" = --dry ] || feature_use restore-unavailable
+      echo "pitwall: saved folder no longer exists"
+      continue
+    fi
+    if [ "$mode" != --one ]; then
       echo "$( [ "$mode" = --dry ] && echo would || echo open)  $sname:$widx $wname ($harness) in $(printf '%s' "$cwd" | sed "s|^$HOME|~|")"
     fi
     [ "$mode" = --dry ] && continue
-    [ -d "$cwd" ] || cwd=$HOME
     if ! tmux has-session -t "=$sname" 2>/dev/null; then
       pane=$(tmux new-session -d -P -F '#{pane_id}' -s "$sname" -n "$wname" -c "$cwd")
       [ -n "$pane" ] || continue
@@ -790,15 +812,57 @@ cmd_restore() (
     restored=$((restored + 1))
     # The record now points at this server, so restoring again does not open it twice.
     f="$STATE/lanes/$sid"
-    if [ -f "$f" ]; then awk -F '\t' -v OFS='\t' -v s="$(server_pid)" '{ $8 = s; print }' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"; fi
+    if [ -f "$f" ]; then
+      awk -F '\t' -v OFS='\t' -v s="$(server_pid)" -v at="$(date +%s)" '{ $8 = s; $9 = at; print }' "$f" >"$f.tmp.$$" &&
+        mv -f "$f.tmp.$$" "$f"
+    fi
   done <<EOF
 $plan
 EOF
   [ "$mode" = --dry ] && return 0
-  [ "$restored" -eq 0 ] || feature_use restore
+  if [ "$restored" -gt 0 ]; then
+    feature_use restore
+    PITWALL_FEATURE_COUNT=$restored feature_use restore-lane
+  else
+    feature_use restore-failed
+  fi
   left=$(restore_plan '' | awk 'END { print NR }')
   tmux set -g @pitwall_restorable "$left" 2>/dev/null
   if [ "$mode" = --one ]; then [ "$restored" -eq 1 ]; else echo "attach with: tmux attach"; fi
+)
+
+cmd_restore_checkpoint() (
+  tmux wait-for -L pitwall-restore-checkpoint || return 0
+  trap 'tmux wait-for -U pitwall-restore-checkpoint 2>/dev/null || true' EXIT
+  trap 'exit 1' HUP INT TERM
+  tmux set -gu @pitwall_restore_pending
+  if [ "${1:-}" = --daily ] || [ -z "$(tmux show -gqv @pitwall_restore_daily)" ]; then
+    tmux set -g @pitwall_restore_daily 1 \; run-shell -b -d 86400 "'$DIR/bin/pitwall' _restore-checkpoint --daily"
+  fi
+  now=$(date +%s)
+  rows="#{@pitwall_harness}$TAB#{@pitwall_session}$TAB#{pane_current_path}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{window_name}$TAB#{pane_index}$TAB#{pid}$TAB$now$TAB#{?#{@pitwall_transcript},#{@pitwall_transcript},-}"
+  eligible="#{&&:$ROUTE_AGENT,#{&&:#{@pitwall_harness},#{&&:#{@pitwall_session},#{?pane_dead,0,#{!=:#{E:@pitwall-state-fmt},gone}}}}}"
+  counts=$(tmux list-panes -a -f "$eligible" -F "$rows" | restore_data checkpoint "$(tmux show -gqv @pitwall-restore-autosave)") || return 0
+  read -r saved pruned <<EOF
+$counts
+EOF
+  [ "$saved" -eq 0 ] || PITWALL_FEATURE_COUNT=$saved feature_use restore-autosave
+  [ "$pruned" -eq 0 ] || PITWALL_FEATURE_COUNT=$pruned feature_use restore-expired
+  left=$(restore_plan '' | awk 'END { print NR }')
+  tmux set -g @pitwall_restorable "$left"
+)
+
+cmd_expire_monitor() (
+  pane=$1 sid=$2 deadline=$3
+  case $pane:$sid:$deadline in *[!%A-Za-z0-9:_.-]*) return 0 ;; esac
+  case $pane in %*) ;; *) return 0 ;; esac
+  case $deadline in '' | *[!0-9]*) return 0 ;; esac
+  [ "$deadline" -le "$(date +%s)" ] || return 0
+  win=$(tmux if-shell -F -t "$pane" "#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:#{@pitwall_monitor_until},$deadline},#{!=:#{@pitwall_monitors},#{@pitwall_shell_monitors}}}}" \
+    "set -pF -t '$pane' @pitwall_monitors '#{@pitwall_shell_monitors}'; display-message -p -t '$pane' '#{window_id}'" 2>/dev/null) || return 0
+  [ -n "$win" ] || return 0
+  feature_use monitor-expired
+  cmd_route "$win"
 )
 
 cmd_forget() {
@@ -1034,7 +1098,7 @@ up_agent() { # up_agent <agent> <dir> <fresh> [session] → the command that sta
   [ "$3" = true ] && { echo "$1"; return; }
   [ -n "${4:-}" ] && resume_cmd "$1" "$4" && return
   phys=$(cd "$2" 2>/dev/null && pwd -P || echo "$2")
-  running=$(tmux list-panes -a -F '#{@pitwall_session}' 2>/dev/null || true)
+  running=$(restore_active)
   sid=$(records | awk -F '\t' -v h="$1" -v d="$2" -v p="$phys" '$1 == h && ($3 == d || $3 == p) { print $9 "\t" $2 }' | sort -rn | cut -f2 |
     while read -r s; do printf '%s\n' "$running" | grep -qx "$s" || { echo "$s"; break; }; done)
   [ -n "$sid" ] && resume_cmd "$1" "$sid" && return
@@ -1332,6 +1396,9 @@ case ${1:-} in
   quota) shift; cmd_quota "${1:-}" ;;
   saved) cmd_saved ;;
   restore) shift; cmd_restore "$@" ;;
+  _restore-checkpoint) shift; cmd_restore_checkpoint "$@" ;;
+  _expire-monitor) shift; cmd_expire_monitor "$@" ;;
+  _feature) shift; feature_use "$@" ;;
   forget) shift; cmd_forget "${1:-}" ;;
   new) shift; cmd_new "$@" ;;
   done) shift; cmd_done "$@" ;;

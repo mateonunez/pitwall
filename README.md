@@ -117,7 +117,7 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
 - **Inbox** (`ctrl-z` from Lanes, or search `inbox`) collects questions and unread completions across workspaces, oldest first within each group. Press Enter to visit a lane, `1` `2` `3` to answer an asking lane, or `k` to mark a completion as read from the unfiltered Inbox.
 - **Several agents in one window.** Each pane is its own lane (`ait.1`, `ait.2`), and the window shows the most urgent one.
 - **Names that mean something.** A window running Claude Code would show up as `2.1.323`; I name it after the agent's folder instead.
-- **Your agents survive a dead tmux.** When the tmux server dies, you see `↺ 4` the next time you start it. `prefix R` opens recoverable lanes in the dashboard. Search by workspace, tab, agent or folder. Press Enter to review the selected lane, then `y` to resume it. The preview shows the saved folder, its current branch when available and when the lane was last saved. `pitwall restore` brings back all recoverable lanes from the CLI. An agent you closed on purpose stays closed.
+- **Your agents survive a dead tmux.** When the tmux server dies, you see `↺ 4` the next time you start it. `prefix R` opens recoverable lanes in the dashboard. Search by workspace, tab, agent or folder. Press Enter to review the selected lane, then `y` to resume it. The preview shows the saved folder, its current branch when available and when the lane was last saved. `pitwall restore` brings back all recoverable lanes from the CLI. An agent you closed on purpose stays closed. Pitwall updates the recovery records when live tabs change. The picker skips missing folders and sessions that Claude, Codex or Hermes no longer stores. Inactive records expire after 30 days by default. Change the retention or turn layout autosave off in Settings under Agents and workspaces.
 - **Workspaces.** A workspace is a tmux session. The dashboard lists them with who waits in each, and moves lanes between them, as does `pitwall move website oss`. With tmux's `renumber-windows` on, moving a window out leaves no gap in the numbers.
 - **Context on every lane.** The dashboard's preview shows the model, how full the context is and the tokens used. Your Claude and Codex usage limits sit in the status line with the time left to each reset (`claude 5h 8% ↻4h · wk 34% ↻5d`), read from [CodexBar](https://github.com/steipete/CodexBar). They turn amber at 80%.
 - **Lanes as worktrees.** `pitwall new fix-login` creates a worktree with [gwm](https://github.com/kbrdn1/gwm), opens a window there and starts your agent. `pitwall done @3` shows the diff in [lumen](https://github.com/jnsahaj/lumen) and removes the worktree if you confirm.
@@ -285,7 +285,7 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 
 `pitwall features` ranks recorded use of dashboard and CLI features over UTC calendar days. A zero means no recorded use in that window since tracking began. Explicit plugin visits, actions and CLI commands are counted per plugin. Hooks, automatic refreshes and restored plugin views do not add feature events.
 
-The logs contain feature IDs only and stay on this machine in `$XDG_STATE_HOME/pitwall/features` (default `~/.local/state/pitwall/features`). Prompts, search terms, workspace names, file paths and plugin payloads are excluded. Set `PITWALL_FEATURE_USAGE=off` in the CLI environment or `set-environment -g PITWALL_FEATURE_USAGE off` in tmux to stop recording new events. The report still reads previously recorded counts.
+Restore counts include requests, resumes sent to the harness, unavailable sessions, autosaved records and expired records. The same report includes timed acknowledgements and monitor detection and expiry. The logs contain feature IDs only and stay on this machine in `$XDG_STATE_HOME/pitwall/features` (default `~/.local/state/pitwall/features`). Prompts, search terms, workspace names, file paths and plugin payloads are excluded. Set `PITWALL_FEATURE_USAGE=off` in the CLI environment or `set-environment -g PITWALL_FEATURE_USAGE off` in tmux to stop recording new events. The report still reads previously recorded counts.
 
 ## Options
 
@@ -311,6 +311,8 @@ Set these in your tmux config before the plugin line. Preferences saved in Setti
 | `@pitwall-toast` | `on` | A short message when a lane starts asking (with its question) or finishes |
 | `@pitwall-rename` | `on` | Name agent windows after their folder |
 | `@pitwall-up-autosave` | `on` | Keep recipes written by `pitwall up --save` current as their workspace changes |
+| `@pitwall-restore-autosave` | `on` | Checkpoint current lane layout on tmux changes |
+| `@pitwall-restore-retention-days` | `30` | Days to keep inactive recovery records. Set 0 to disable expiry. |
 | `@pitwall-agent` | `claude` | The agent `pitwall new` and the dashboard start |
 | `@pitwall-agents` | claude, codex, gemini, qwen, opencode, grok, pi and more | Programs that make a pane a lane, as a regex |
 | `@pitwall-resume-<agent>` | known for claude, codex, hermes, grok, opencode, pi | How a saved session resumes, `{id}` for its id |

@@ -19,6 +19,8 @@ idle-after	seconds	900	Feature Preview	Idle timeout (seconds)	Active agents and 
 review-after	seconds	30	Feature Preview	Review acknowledgement (seconds)	Time on an open tab before its unread result is marked as read. Enter 0 to acknowledge manually.
 rename	off,on	on	Agents and workspaces	Name tabs from folders	Use the agent lane folder for automatic tmux window names.
 up-autosave	off,on	on	Agents and workspaces	Keep recipes up to date	Update workspace recipes made with pitwall up --save as their tabs change.
+restore-autosave	off,on	on	Agents and workspaces	Autosave lanes	Keep recovery records current when tabs and workspaces change.
+restore-retention-days	seconds	30	Agents and workspaces	Saved lane retention (days)	Remove inactive recovery records after this many days. Enter 0 to keep them indefinitely.
 agent	command	claude	Agents and workspaces	Default agent	Command started by pitwall new and the dashboard worktree action.
 agents	regex	^(claude|[0-9.]+|codex|gemini|qwen|opencode|grok|pi|droid|amp|cursor-agent|copilot|crush|goose|aider|kiro-cli)$	Agents and workspaces	Recognize agent programs	Extended regular expression matched against tmux pane command names.
 resume-claude	resume	claude --resume {id}	Resume commands	Claude resume command	Pitwall substitutes {id} with the saved session ID when you restore.

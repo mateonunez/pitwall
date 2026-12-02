@@ -233,8 +233,9 @@ review_ack() (
   win=$1 pane=$2 visit=$3 seconds=$4 result=$5
   case $win:$pane:$visit:$seconds:$result in *[!@%A-Za-z0-9:_.-]*) return 0 ;; esac
   guard="#{&&:$REVIEW_VISIBLE,#{&&:#{==:#{window_id},$win},#{&&:#{==:$REVIEW_VISIT,$visit},#{&&:#{==:$REVIEW_SECONDS,$seconds},#{&&:#{==:$REVIEW_RESULT,$result},$REVIEW_UNREAD}}}}}"
-  tmux if-shell -F -t "$pane" "$guard" \
-    "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"" 2>/dev/null || true
+  applied=$(tmux if-shell -F -t "$pane" "$guard" \
+    "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"; display-message -p yes" 2>/dev/null) || return 0
+  [ "$applied" != yes ] || feature_use review-ack
 )
 
 # Recipe membership follows the original workspace while a tab is routed.

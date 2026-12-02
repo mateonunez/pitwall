@@ -94,7 +94,7 @@ resolve() {
   printf '%s' "$p"
 }
 
-settle_working='' monitors='' failed='' delegated='' delegate_ids='' claude_foreground=''
+settle_working='' monitors='' watch_key='' watch_shell='' failed='' delegated='' delegate_ids='' claude_foreground=''
 case $event in
   SessionStart)
     if [ "$harness" = codex ]; then
@@ -128,11 +128,16 @@ case $event in
     else failed=0; fi
     # Only another agent keeps the lane working after the foreground turn ends.
     case $input in
-      *'"background_tasks":[]'*) [ "$harness" != claude ] || { delegated=0; monitors=0; } ;;
+      *'"background_tasks":[]'*) [ "$harness" != claude ] || { delegated=0; monitors=0; watch_key=-; watch_shell=0; } ;;
       *'"background_tasks"'*)
         tasks=$(printf '%s' "$input" | python3 -I -c 'import json, re, shlex, sys
 
-def ci_watch(command):
+def shell_watch(task):
+    description = task.get("description")
+    if isinstance(description, str) and re.match(r"\s*wait\s+(?:for|until)\b", description, re.I):
+        return True
+
+    command = task.get("command")
     if not isinstance(command, str):
         return False
     # Claude reports these explicit watches as shell tasks, alongside ordinary builds.
@@ -155,13 +160,17 @@ if isinstance(tasks, list):
               (not ending or t.get("id") != ending)]
     ids = {tid for t in agents if isinstance(tid := t.get("id"), str) and
            re.fullmatch(r"[A-Za-z0-9._-]+", tid)}
-    watches = sum(t.get("type") == "monitor" or
-                  (t.get("type") == "shell" and ci_watch(t.get("command"))) for t in running)
-    print("{}:{}:{}".format(len(agents), watches, " ".join(sorted(ids))))' "$event" 2>/dev/null)
+    native = [t for t in running if t.get("type") == "monitor"]
+    native_ids = sorted(tid for t in native if isinstance(tid := t.get("id"), str) and
+                        re.fullmatch(r"[A-Za-z0-9._-]+", tid))
+    key = "+".join([str(len(native)), *native_ids]) if native else "-"
+    shell = sum(t.get("type") == "shell" and shell_watch(t) for t in running)
+    print("{}:{}:{}:{}:{}".format(len(agents), len(native) + shell, key, shell, " ".join(sorted(ids))))' "$event" 2>/dev/null)
         if [ -n "$tasks" ]; then
           background_agents=${tasks%%:*}
           if [ "$harness" = claude ]; then
-            delegated=$background_agents; tail=${tasks#*:}; monitors=${tail%%:*}; delegate_ids=${tail#*:}
+            delegated=$background_agents; tail=${tasks#*:}; monitors=${tail%%:*}
+            tail=${tail#*:}; watch_key=${tail%%:*}; tail=${tail#*:}; watch_shell=${tail%%:*}; delegate_ids=${tail#*:}
           elif [ "$background_agents" != 0 ]; then
             state=working
           fi
@@ -185,7 +194,7 @@ esac
 # (A control character would be safer, but tmux before 3.5 prints it escaped.) "-" stands for empty.
 pane_info() {
   [ -n "$TMUX_PANE" ] || return 1
-  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{@pitwall-urgent-after},#{@pitwall-urgent-after},600}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}" 2>/dev/null) || return 1
+  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{@pitwall-urgent-after},#{@pitwall-urgent-after},600}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_monitor_key},#{@pitwall_monitor_key},-}$TAB#{?#{@pitwall_monitor_until},#{@pitwall_monitor_until},0}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}" 2>/dev/null) || return 1
   case $info in *"$TAB@"*) ;; *) return 1 ;; esac # tmux 3.7 prints empty fields, and exits 0, for a pane that is gone
 }
 resolved_pane=''
@@ -198,7 +207,7 @@ else
   TMUX_PANE=$(resolve) && pane_info || exit 0
   resolved_pane=1
 fi
-IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_failed old_delegated old_foreground old_finished automanaged <<EOF
+IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_watch_key old_watch_until old_watch_shell old_failed old_delegated old_foreground old_finished automanaged <<EOF
 $info
 EOF
 [ "$harness" = hermes ] && [ -n "$resolved_pane" ] && [ -z "$hermes_cwd" ] && [ "$pane_cwd" != - ] && CWD=$pane_cwd
@@ -313,15 +322,16 @@ record() {
   dir=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/lanes
   [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 0
   cwd=$CWD
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$harness" "$sid" "${cwd:-$PWD}" "$sname" "$widx" "$wname" "$pidx" "$server" "$now" \
-    >"$dir/$sid.tmp" 2>/dev/null && mv -f "$dir/$sid.tmp" "$dir/$sid"
+  saved_transcript=$(json transcript_path)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$harness" "$sid" "${cwd:-$PWD}" "$sname" "$widx" "$wname" "$pidx" "$server" "$now" "${saved_transcript:--}" \
+    >"$dir/$sid.tmp.$$" 2>/dev/null && mv -f "$dir/$sid.tmp.$$" "$dir/$sid"
 }
 forget() { rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/lanes/$sid" 2>/dev/null; }
 
 if [ -n "$fresh" ]; then
-  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
+  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_key ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_until ';' set -pu -t "$TMUX_PANE" @pitwall_shell_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
   stored_turn=$next_turn
-  old_monitors=0 old_failed=0 old_delegated=0
+  old_monitors=0 old_watch_key=- old_watch_until=0 old_watch_shell=0 old_failed=0 old_delegated=0
   record
   # a new session in a workspace saved as a recipe: the recipe follows it
   [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/pitwall/up/$sname.toml" ] &&
@@ -342,7 +352,7 @@ if [ "$event" = SessionEnd ] && [ -z "${PITWALL_GONE_CHECKED:-}" ]; then
   tmux run-shell -b "sleep 2; case \$(tmux display -p -t '$TMUX_PANE' '##{pane_current_command}' 2>/dev/null) in zsh | -zsh | bash | -bash | fish | sh | -sh | dash | login) printf '{\"session_id\":\"$sid\"}' | PITWALL_GONE_CHECKED=1 TMUX_PANE='$TMUX_PANE' '$bin/pitwall-hook' SessionEnd '$harness' ;; esac" >/dev/null 2>&1
   exit 0
 fi
-[ "$event" != SessionEnd ] || { monitors=0 failed=0 delegated=0; }
+[ "$event" != SessionEnd ] || { monitors=0 watch_key=- watch_shell=0 failed=0 delegated=0; }
 viewers=$(tmux list-clients -F "#{?#{==:#{window_id},$win},#{client_name},}" 2>/dev/null)
 if [ "$state" = stop ]; then
   # Finished while you look at it: idle. Finished while you are elsewhere: done, the unread mark.
@@ -388,6 +398,20 @@ retry_parent_stop() {
 }
 
 monitor_changed='' failure_changed='' delegated_changed='' activity=''
+watch_updated='' watch_timer='' watch_until=0
+if [ -n "$watch_key" ]; then
+  if [ "$watch_key" != - ]; then
+    # Native Claude monitors run for at most 30 minutes. Shell waits have their own lifecycle.
+    if [ "$watch_key" != "$old_watch_key" ] || [ "$old_watch_until" -eq 0 ]; then
+      watch_until=$((now + 1800))
+      watch_timer=1
+    else
+      watch_until=$old_watch_until
+      [ "$watch_until" -gt "$now" ] || monitors=$watch_shell
+    fi
+  fi
+  [ "$watch_key:$watch_until:$watch_shell" = "$old_watch_key:$old_watch_until:$old_watch_shell" ] || watch_updated=1
+fi
 review_generation=''
 if [ "$state:$automanaged" = done:on ] && [ "$current" != done ]; then
   review_generation='#{e|+|:#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0},1}'
@@ -398,6 +422,7 @@ fi
 if [ -n "$guard" ]; then
   [ -z "$review_generation" ] || activity="set -pF -t $TMUX_PANE @pitwall_review_generation '$review_generation'; "
   [ -z "$monitor_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitors $monitors; "
+  [ -z "$watch_updated" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitor_key $watch_key; set -p -t $TMUX_PANE @pitwall_monitor_until $watch_until; set -p -t $TMUX_PANE @pitwall_shell_monitors $watch_shell; "
   [ -z "$failure_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_failed $failed; "
   [ -z "$delegated_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_delegated $delegated; "
 fi
@@ -437,6 +462,12 @@ if [ -z "$guard" ] && [ -n "$monitor_changed" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'
   set -- "$@" set -p -t "$TMUX_PANE" @pitwall_monitors "$monitors"
 fi
+if [ -z "$guard" ] && [ -n "$watch_updated" ]; then
+  [ "$#" -eq 0 ] || set -- "$@" ';'
+  set -- "$@" set -p -t "$TMUX_PANE" @pitwall_monitor_key "$watch_key" ';' \
+    set -p -t "$TMUX_PANE" @pitwall_monitor_until "$watch_until" ';' \
+    set -p -t "$TMUX_PANE" @pitwall_shell_monitors "$watch_shell"
+fi
 if [ -z "$guard" ] && [ -n "$failure_changed" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'
   set -- "$@" set -p -t "$TMUX_PANE" @pitwall_failed "$failed"
@@ -445,7 +476,7 @@ if [ -z "$guard" ] && [ -n "$delegated_changed" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'
   set -- "$@" set -p -t "$TMUX_PANE" @pitwall_delegated "$delegated"
 fi
-[ "$current" != "$state" ] || [ -n "$monitor_changed$failure_changed$delegated_changed$foreground_generation" ] || exit 0
+[ "$current" != "$state" ] || [ -n "$monitor_changed$watch_updated$failure_changed$delegated_changed$foreground_generation" ] || exit 0
 case $state:$event in
   asking:*) msg="◆ $name needs you" ;;
   done:StopFailure) msg="✗ $name failed" ;;
@@ -462,6 +493,15 @@ for c in $(tmux list-clients -F '#{client_name}' 2>/dev/null); do
   fi
 done
 [ "$#" -eq 0 ] || tmux "$@" >/dev/null 2>&1
+if [ -n "$sid" ] && { [ -n "$watch_timer" ] || { [ -n "$monitor_changed" ] && [ "$monitors" -gt 0 ]; }; }; then
+  bin=${bin:-$(cd "$(dirname "$0")" && pwd)}
+  if [ -n "$watch_timer" ]; then
+    tmux run-shell -b -d 1800 "'$bin/pitwall' _expire-monitor '$TMUX_PANE' '$sid' '$watch_until'" >/dev/null 2>&1
+  fi
+  if [ -n "$monitor_changed" ] && [ "$monitors" -gt 0 ]; then
+    tmux run-shell -b "'$bin/pitwall' _feature monitor-detected" >/dev/null 2>&1
+  fi
+fi
 if [ "$current" = "$state" ]; then
   [ -z "$monitor_changed" ] || route_tab
   exit 0
