@@ -71,6 +71,14 @@ ROUTE_STATE='#{E:@pitwall-window-fmt}'
 ROUTE_REST="#{?#{==:$ROUTE_STATE,done},review,#{?$DRAFT_TABS,draft,$ROUTE_STATE}}"
 ROUTE_BUCKET="#{?#{==:$ROUTE_STATE,asking},needs-you,#{?#{==:$ROUTE_STATE,working},working,#{?$WINDOW_MONITOR,monitoring,$ROUTE_REST}}}"
 ROUTE_ATTACHED='#{&&:#{session_attached},#{window_active}}'
+REVIEW_VISIBLE="#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_ATTACHED,#{?window_linked,0,1}}}"
+REVIEW_VISIT='#{?#{@pitwall_review_visit},#{@pitwall_review_visit},0}'
+REVIEW_NEXT="#{e|+|:$REVIEW_VISIT,1}"
+REVIEW_GENERATION='#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}'
+REVIEW_RESULT="#{pane_pid}:#{?#{@pitwall_session},#{@pitwall_session},-}:#{?#{@pitwall_since},#{@pitwall_since},0}:$REVIEW_GENERATION"
+REVIEW_SECONDS='#{?#{==:#{@pitwall-review-after},},30,#{@pitwall-review-after}}'
+REVIEW_UNREAD='#{==:#{E:@pitwall-state-fmt},done}'
+REVIEWED='#{m:*x*,#{P:#{?#{@pitwall_reviewed},x,}}}'
 ROUTE_READY="#{?#{window_id},#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_LANES,#{?#{||:#{window_linked},$ROUTE_ATTACHED},0,1}}},0}"
 ROUTE_NEEDED="#{&&:$ROUTE_READY,#{!=:#{@pitwall_managed_bucket},$ROUTE_BUCKET}}"
 ROUTE_DEFERRED="#{?#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_ATTACHED,#{?window_linked,0,1}}},#{?#{&&:#{m/r:^(needs-you|working|draft|monitoring|review)$,$ROUTE_BUCKET},#{&&:#{!=:#{@pitwall_managed_bucket},$ROUTE_BUCKET},$ROUTE_LANES}},$ROUTE_BUCKET,},}"
@@ -104,9 +112,9 @@ prune_empty() {
 
 route_window() (
   win=$1
-  snapshot=$(tmux display -p -t "$win" "#{?$ROUTE_READY,#{E:@pitwall-window-fmt} #{window_activity} #{?#{@pitwall_idle_due},#{@pitwall_idle_due},0} #{?#{@pitwall_managed_bucket},#{@pitwall_managed_bucket},-} #{session_id} #{session_windows} #{@pitwall_managed_index},}" 2>/dev/null)
+  snapshot=$(tmux display -p -t "$win" "#{?$ROUTE_READY,#{E:@pitwall-window-fmt} #{window_activity} #{?#{@pitwall_idle_due},#{@pitwall_idle_due},0} #{?#{@pitwall_idle_since},#{@pitwall_idle_since},0} #{?#{@pitwall_managed_bucket},#{@pitwall_managed_bucket},-} #{session_id} #{session_windows} $REVIEWED #{@pitwall_managed_index},}" 2>/dev/null)
   [ -n "$snapshot" ] || return 0
-  read -r state activity pending current source_id source_windows origin_index <<EOF
+  read -r state activity pending quiet_since current source_id source_windows reviewed origin_index <<EOF
 $snapshot
 EOF
   case $origin_index in
@@ -121,17 +129,26 @@ EOF
   idle_guard=1
   case $bucket in
     idle)
-      # A single tmux timer per quiet window. Subsequent activity is checked at the deadline.
-      due=$((activity + idle_after))
-      if [ "$current" != idle ] && [ "$due" -gt "$route_now" ]; then
+      # TUI redraws advance window_activity even when no agent state changes.
+      quiet_start=$quiet_since
+      if [ "$quiet_start" -eq 0 ]; then
+        quiet_start=$activity
+        if [ "$pending" -gt "$idle_after" ] && [ "$pending" -lt "$((activity + idle_after))" ]; then
+          quiet_start=$((pending - idle_after))
+        fi
+      fi
+      due=$((quiet_start + idle_after))
+      if [ "$current" != idle ] && [ "$reviewed" != 1 ] && [ "$due" -gt "$route_now" ]; then
         bucket=review
-        if [ "$pending" -le "$route_now" ] || [ "$pending" -gt "$due" ]; then
+        [ "$quiet_since" != 0 ] || tmux set -w -t "$win" @pitwall_idle_since "$quiet_start"
+        if [ "$pending" != "$due" ]; then
           tmux set -w -t "$win" @pitwall_idle_due "$due" \; run-shell -b -d "$((due - route_now))" "'$DIR/bin/pitwall' _route '$win'"
         fi
-      else
+      elif [ "$pending" -le 0 ]; then
         idle_guard="#{==:#{window_activity},$activity}"
       fi ;;
-    working | needs-you | review | draft | monitoring) ;;
+    working | needs-you | review | draft | monitoring)
+      [ "$pending" -eq 0 ] || tmux set -wu -t "$win" @pitwall_idle_due \; set -wu -t "$win" @pitwall_idle_since ;;
     *) return 0 ;;
   esac
   if [ "$bucket" = "$current" ]; then
@@ -187,6 +204,37 @@ cmd_route() (
     case $win in @*) case ${win#@} in '' | *[!0-9]*) continue ;; esac ;; *) continue ;; esac
     route_window "$win"
   done
+)
+
+review_start() (
+  win=$1 visit=$2
+  case $win in @*) ;; *) return 0 ;; esac
+  case ${win#@} in '' | *[!0-9]*) return 0 ;; esac
+  if [ "$visit" = reset ]; then
+    tmux set -wF -t "$win" @pitwall_review_visit "$REVIEW_NEXT" || return 0
+    visit=''
+  fi
+  # Capture the result and the visit before arming a one-shot timer for an unread pane.
+  snapshot=$(tmux list-panes -t "$win" \
+    -f "#{&&:$REVIEW_VISIBLE,$REVIEW_UNREAD}" \
+    -F "#{pane_id} $REVIEW_VISIT $REVIEW_SECONDS $REVIEW_RESULT" 2>/dev/null) || return 0
+  while read -r pane current seconds result; do
+    [ -n "$pane" ] && { [ -z "$visit" ] || [ "$visit" = "$current" ]; } || continue
+    case $pane:$current:$seconds:$result in *[!%A-Za-z0-9:_.-]*) continue ;; esac
+    case $seconds in '' | *[!0-9]*) continue ;; esac
+    [ "$seconds" -gt 0 ] && [ "$seconds" -le 2147483647 ] || continue
+    tmux run-shell -b -d "$seconds" "'$DIR/bin/pitwall' _review-ack '$win' '$pane' '$current' '$seconds' '$result'"
+  done <<EOF
+$snapshot
+EOF
+)
+
+review_ack() (
+  win=$1 pane=$2 visit=$3 seconds=$4 result=$5
+  case $win:$pane:$visit:$seconds:$result in *[!@%A-Za-z0-9:_.-]*) return 0 ;; esac
+  guard="#{&&:$REVIEW_VISIBLE,#{&&:#{==:#{window_id},$win},#{&&:#{==:$REVIEW_VISIT,$visit},#{&&:#{==:$REVIEW_SECONDS,$seconds},#{&&:#{==:$REVIEW_RESULT,$result},$REVIEW_UNREAD}}}}}"
+  tmux if-shell -F -t "$pane" "$guard" \
+    "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"" 2>/dev/null || true
 )
 
 # Recipe membership follows the original workspace while a tab is routed.

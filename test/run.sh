@@ -83,6 +83,9 @@ recover Stop '{"session_id":"recover-old","background_tasks":null}'
 eq "an unavailable task snapshot preserves the last report" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 2
 recover Stop '{"session_id":"recover-old", "background_tasks": []}'
 eq "an empty snapshot removes monitoring even without a lane state change" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 0
+recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"shell","status":"running","command":"gh run watch 123; gh run view 123"},{"type":"shell","status":"running","command":"sleep 10 && gh pr checks 42 --watch"},{"type":"shell","status":"running","command":"gh pr checks 42"},{"type":"shell","status":"running","command":"echo gh run watch"},{"type":"shell","status":"running","command":"gh pr checks --repo \"example --watch\""},{"type":"shell","status":"completed","command":"gh run watch 456"}]}'
+eq "only running CI watches count, without keeping the turn working" "$(state "$REC") $($T display -p -t "$REC" '#{@pitwall_monitors}')" 'done 2'
+recover Stop '{"session_id":"recover-old","background_tasks":[]}'
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover StopFailure '{"session_id":"recover-old","agent_id":"delegate","error":"rate_limit"}'
 eq "a delegated error leaves the parent working" "$(state "$REC")" working
@@ -118,7 +121,43 @@ recover SessionStart '{"session_id":"recover-old"}'
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover Stop '{"session_id":"recover-old", "background_tasks": [ {"type":"subagent","status":"running"} ]}'
 eq "a running subagent keeps its tab working with formatted JSON" "$(state "$REC")" working
+recover Notification '{"session_id":"recover-old","notification_type":"idle_prompt"}'
+eq "Claude idle does not acknowledge the parent while a subagent is still working" "$(state "$REC")" working
+recover Stop '{"session_id":"recover-old","background_tasks":null}'
+eq "a missing snapshot keeps the last reported subagent working" "$(state "$REC")" working
+recover SubagentStop '{"session_id":"recover-old","agent_id":"first","background_tasks":[{"id":"second","type":"subagent","status":"running"}]}'
+eq "one subagent finishing keeps another subagent working" "$(state "$REC")" working
+recover SubagentStop '{"session_id":"recover-old","agent_id":"second","background_tasks":[{"id":"second","type":"subagent","status":"running"},{"id":"watcher","type":"monitor","status":"running"}]}'
+eq "the last subagent finishes and leaves the watcher and unread result" "$(state "$REC") $($T display -p -t "$REC" '#{@pitwall_monitors}')" 'done 1'
 recover UserPromptSubmit '{"session_id":"recover-old"}'
+recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"a","type":"subagent","status":"running"},{"id":"b","type":"subagent","status":"running"}]}'
+rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
+STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+  recover SubagentStop '{"session_id":"recover-old","agent_id":"b","background_tasks":[]}' &
+slow_stop=$!
+i=0
+while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+recover SubagentStop '{"session_id":"recover-old","agent_id":"a","background_tasks":[{"id":"b","type":"subagent","status":"running"}]}'
+: >"$XDG_CONFIG_HOME/stop-barrier/release"
+wait "$slow_stop"
+eq "a final delegate snapshot survives an overlapping intermediate reduction" \
+  "$($T display -p -t "$REC" '#{@pitwall_state} #{@pitwall_delegated}')" 'done 0'
+
+recover UserPromptSubmit '{"session_id":"recover-old"}'
+rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
+STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+  recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"fast","type":"subagent","status":"running"}]}' &
+slow_stop=$!
+i=0
+while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+recover SubagentStop '{"session_id":"recover-old","agent_id":"fast","background_tasks":[]}'
+: >"$XDG_CONFIG_HOME/stop-barrier/release"
+wait "$slow_stop"
+eq "a parent Stop cannot revive a child that already stopped" "$(state "$REC")" done
+
+recover UserPromptSubmit '{"session_id":"recover-old"}'
+recover SubagentStop '{"session_id":"recover-old","agent_id":"second","background_tasks":[]}'
+eq "a late subagent finish does not settle a new foreground turn" "$(state "$REC")" working
 recover Notification '{"session_id":"other-session","notification_type":"idle_prompt"}'
 eq "another session cannot clear the spinner" "$(state "$REC")" working
 recover Notification '{"session_id":"recover-old","notification_type":"idle_prompt"}'
@@ -587,6 +626,7 @@ eq "install skips StopFailure for older Claude versions" "$(grep -c StopFailure 
 FIXTURE_CLAUDE_VERSION=2.1.78 PATH="$H/bin:$PATH" HOME=$H HERMES_HOME= "$ROOT/bin/pitwall" install --write >/dev/null
 eq "install wires Codex interruption and session shutdown hooks" "$(python3 -c 'import json, sys; print({"Interrupt", "SessionEnd"} <= json.load(open(sys.argv[1]))["hooks"].keys())' "$H/.codex/hooks.json")" True
 eq "install wires StopFailure only for Claude" "$(python3 -c 'import json, sys; print(*("StopFailure" in json.load(open(path))["hooks"] for path in sys.argv[1:]))' "$H/.claude/settings.json" "$H/.codex/hooks.json")" 'True False'
+eq "install wires SubagentStop only for Claude" "$(python3 -c 'import json, sys; print(*("SubagentStop" in json.load(open(path))["hooks"] for path in sys.argv[1:]))' "$H/.claude/settings.json" "$H/.codex/hooks.json")" 'True False'
 eq "install links the agents' skill where an agent keeps skills" "$(readlink "$H/.claude/skills/pitwall" 2>/dev/null | sed 's|.*/skills/|skills/|')" skills/pitwall
 eq "install appends seven Hermes hooks, tool calls included" "$(grep -c 'pitwall-hook .* hermes$' "$H/.hermes/config.yaml")" 7
 eq "and keeps what was there, comments too" "$(head -2 "$H/.hermes/config.yaml" | tr '\n' ' ')" "# my notes model: x "
@@ -1586,7 +1626,7 @@ i=0
 while [ "$($B display -p -t "$PASSIVE" '#{session_name}')" != review ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "clearing the last watcher reroutes a tab without changing its unread state" \
   "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_state}') $($B display -p -t "$ACTIVE" '#{E:@pitwall-tabs-fmt}' | grep -c ']monitoring')" 'review done 0'
-activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[{"type":"monitor","status":"running"}]}'
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[{"type":"shell","status":"running","command":"gh run watch 123"}]}'
 activity_hook "$ACTIVE" UserPromptSubmit '{"session_id":"activity-turn"}'
 activity_hook "$PASSIVE" PermissionRequest '{"session_id":"activity-watcher"}'
 preview_cli _route "$active_window"
@@ -1634,6 +1674,111 @@ until_screen '↑ [1-9][0-9]* above'
 keys -l quiet-fixture-18
 until_screen '▌.*quiet-fixture-18'
 until_screen 'more below · type to filter' absent
+
+# Drive the acknowledgement through an attached tmux client.
+eq "review acknowledgement defaults to 30 seconds" "$(preview_cli settings review-after)" 30
+preview_cli settings review-after 3
+rest=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-rest 'exec sleep 300')
+result=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-result 'exec sleep 300')
+$B set -p -t "$result" @pitwall_state done \; set -p -t "$result" @pitwall_session ack-session \; set -p -t "$result" @pitwall_since "$now"
+$B select-window -t "$rest"
+$WATCH -f /dev/null new-session -d -x 100 -y 25 "unset TMUX; TERM=xterm-256color exec $B attach -t review"
+i=0
+while [ -z "$($B list-clients -t '=review')" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+result_state() { $B display -p -t "$result" '#{@pitwall_state} #{?#{@pitwall_reviewed},1,0}'; }
+result_visit() { $B display -p -t "$result" '#{@pitwall_review_visit}'; }
+$B select-window -t "$result"
+first_visit=$(result_visit)
+sleep 1
+eq "a short Review visit leaves the completion unread" "$(result_state)" 'done 0'
+$B select-window -t "$rest" \; select-window -t "$result"
+eq "returning to Review starts a new visit" "$(test "$(result_visit)" -gt "$first_visit" && echo yes)" yes
+sleep 2.2
+eq "the abandoned visit cannot acknowledge the new visit" "$(result_state)" 'done 0'
+i=0
+while [ "$(result_state)" != 'idle 1' ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "a continuous visit acknowledges the completion" "$(result_state)" 'idle 1'
+
+
+# Replay the first result's timer with two completions sharing the same wall-clock second.
+for attempt in 1 2; do
+  printf '{"session_id":"ack-session"}' | TMUX="$PSOCK,0,0" TMUX_PANE="$result" "$ROOT/bin/pitwall-hook" UserPromptSubmit claude
+  printf '{"session_id":"ack-session","background_tasks":[]}' | TMUX="$PSOCK,0,0" TMUX_PANE="$result" "$ROOT/bin/pitwall-hook" Stop claude
+  $B set -p -t "$result" @pitwall_since "$now"
+  if [ "$attempt" = 1 ]; then
+    first_result=$($B display -p -t "$result" '#{pane_pid}:#{@pitwall_session}:#{@pitwall_since}:#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}')
+  fi
+done
+preview_cli _review-ack "$($B display -p -t "$result" '#{window_id}')" "$result" "$(result_visit)" 3 "$first_result"
+eq "a previous timer cannot acknowledge a result from the same clock second" "$(result_state)" 'done 0'
+
+preview_cli settings review-after 0
+printf '{"session_id":"ack-session"}' | TMUX="$PSOCK,0,0" TMUX_PANE="$result" "$ROOT/bin/pitwall-hook" UserPromptSubmit claude
+printf '{"session_id":"ack-session","background_tasks":[]}' | TMUX="$PSOCK,0,0" TMUX_PANE="$result" "$ROOT/bin/pitwall-hook" Stop claude
+eq "a result arriving on the current tab awaits manual acknowledgement at zero" "$(result_state)" 'done 0'
+other=$($B new-session -dP -s ack-other -F '#{pane_id}' 'exec sleep 300')
+$WATCH new-window -d "unset TMUX; TERM=xterm-256color exec $B attach -t ack-other"
+i=0
+while [ -z "$($B list-clients -t '=ack-other')" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+$B set -p -t "$other" @pitwall_state done
+preview_cli settings review-after 1
+i=0
+while [ "$($B display -p -t "$other" '#{@pitwall_state}')" != idle ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "enabling timed review starts acknowledgement for every attached client" \
+  "$(result_state) $($B display -p -t "$other" '#{@pitwall_state} #{@pitwall_reviewed}')" 'idle 1 idle 1'
+$WATCH kill-server
+$B kill-session -t '=ack-other'
+
+# A resumed thread can start moving before its hooks identify the new thread.
+resume_pane=$($B new-window -dP -t project: -F '#{pane_id}' -n resumed-agent "exec $FAKE/codex 300")
+$B set -p -t "$resume_pane" @pitwall_session old-thread \; set -p -t "$resume_pane" @pitwall_state idle
+resume_window=$($B display -p -t "$resume_pane" '#{window_id}')
+resume_tty=$($B display -p -t "$resume_pane" '#{pane_tty}')
+resume_title() { printf '\033]2;%s\007' "$1" >"$resume_tty"; }
+resume_where() { $B display -p -t "$resume_pane" '#{session_name}'; }
+i=0
+while [ "$($B display -p -t "$resume_pane" '#{pane_current_command}')" != codex ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+preview_cli settings idle-after 3
+preview_cli _route "$resume_window"
+eq "a quiet resumed pane initially routes through Review" "$(resume_where)" review
+resume_title '⠙ Resumed thread | project'
+i=0
+while [ "$(resume_where)" != working ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "a busy Codex title routes a resumed tab to Working without reassigning the thread" \
+  "$($B display -p -t "$resume_pane" '#{session_name} #{E:@pitwall-state-fmt} #{@pitwall_session}')" 'working working old-thread'
+resume_title 'Resumed thread | project'
+i=0
+while [ "$(resume_where)" != review ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "returning to a quiet title sends the resumed pane back through Review" "$(resume_where)" review
+quiet_activity=$($B display -p -t "$resume_pane" '#{window_activity}')
+i=0
+while [ "$(resume_where)" != pitwall-idle ] && [ "$i" -lt 55 ]; do
+  printf '\033[2Jredraw %s' "$i" >"$resume_tty"
+  sleep .1
+  i=$((i + 1))
+done
+eq "terminal redraws do not extend a quiet tab's Review deadline" \
+  "$(resume_where) $(test "$($B display -p -t "$resume_pane" '#{window_activity}')" -gt "$quiet_activity" && echo redrawn)" 'pitwall-idle redrawn'
+
+preview_cli settings review-after 3
+$B set -p -t "$resume_pane" @pitwall_state done
+preview_cli _route "$resume_window"
+$B select-window -t "$resume_pane"
+$WATCH -f /dev/null new-session -d -x 100 -y 25 "unset TMUX; TERM=xterm-256color exec $B attach -t review"
+i=0
+while [ -z "$($B list-clients -t '=review')" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+sleep 1.2
+resume_title '⠙ Resumed thread | project'
+sleep .6
+resume_title 'Resumed thread | project'
+sleep 1.4
+eq "foreground work invalidates a pending acknowledgement on the same tab" \
+  "$($B display -p -t "$resume_pane" '#{@pitwall_state}')" done
+i=0
+while [ "$($B display -p -t "$resume_pane" '#{@pitwall_state}')" != idle ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "after returning to rest the visible result starts a fresh acknowledgement" \
+  "$($B display -p -t "$resume_pane" '#{@pitwall_state} #{@pitwall_reviewed}')" 'idle 1'
+$WATCH kill-server
 $B kill-server
 
 exit $fail

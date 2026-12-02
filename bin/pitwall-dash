@@ -2448,7 +2448,7 @@ act() { # act <ref>: what an action or a command does
     inbox) view=inbox top=0 cur_sig='' notice=''; to_browse ;;
     read)
       [ "${L_state[arg]}" = done ] || return
-      if lane_if_current "$arg" "set -p -t ${L_id[arg]} @pitwall_state idle"; then
+      if lane_if_current "$arg" "set -p -t ${L_id[arg]} @pitwall_state idle; set -p -t ${L_id[arg]} @pitwall_reviewed 1"; then
         feature_use mark-read; notice="${L_window[arg]} marked as read"
         [ "$AUTO" != on ] || "$PITWALL" _route >/dev/null 2>&1 &
       else notice='the lane changed · review its current state'; fi

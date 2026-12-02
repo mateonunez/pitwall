@@ -52,6 +52,12 @@ settings_set() {
   else tmux set -g -- "$option" "$value"; fi
 }
 
+review_restart_visible() {
+  tmux list-clients -F '#{window_id}' | sort -u | while IFS= read -r window; do
+    review_start "$window" reset
+  done
+}
+
 settings_apply() {
   case $key in
     key-* | layout | tab-caps | color-* | rename | agents)
@@ -63,8 +69,10 @@ settings_apply() {
     system)
       [ "$value" != off ] || tmux set -gu @pitwall_sys_hist \; set -gu @pitwall_system \; set -gu @pitwall_system_short ;;
     idle-after) tmux run-shell -b "'$DIR/bin/pitwall' _route" ;;
+    review-after) review_restart_visible ;;
     automanaged)
-      [ "$value" != on ] || tmux run-shell -b "'$DIR/bin/pitwall' _route" ;;
+      [ "$value" != on ] || tmux run-shell -b "'$DIR/bin/pitwall' _route"
+      review_restart_visible ;;
   esac
 }
 
