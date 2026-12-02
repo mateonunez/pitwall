@@ -97,7 +97,7 @@ recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"monitor",
 mkdir "$XDG_CONFIG_HOME/stop-barrier"
 cat >"$XDG_CONFIG_HOME/stop-barrier/tmux" <<'SH'
 #!/bin/sh
-if [ "$1" = list-clients ] && [ ! -e "$STOP_GATE/ready" ]; then
+if [ "$1" = "${STOP_BLOCK_ON:-list-clients}" ] && [ ! -e "$STOP_GATE/ready" ]; then
   : >"$STOP_GATE/ready"
   while [ ! -e "$STOP_GATE/release" ]; do sleep .02; done
 fi
@@ -154,6 +154,20 @@ recover SubagentStop '{"session_id":"recover-old","agent_id":"fast","background_
 : >"$XDG_CONFIG_HOME/stop-barrier/release"
 wait "$slow_stop"
 eq "a parent Stop cannot revive a child that already stopped" "$(state "$REC")" done
+
+recover UserPromptSubmit '{"session_id":"recover-old"}'
+recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"a","type":"subagent","status":"running"},{"id":"b","type":"subagent","status":"running"}]}'
+rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
+STOP_BLOCK_ON=if-shell STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+  recover SubagentStop '{"session_id":"recover-old","agent_id":"b","background_tasks":[{"id":"a","type":"subagent","status":"running"}]}' &
+slow_stop=$!
+i=0
+while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+recover SubagentStop '{"session_id":"recover-old","agent_id":"a","background_tasks":[{"id":"b","type":"subagent","status":"running"}]}'
+: >"$XDG_CONFIG_HOME/stop-barrier/release"
+wait "$slow_stop"
+eq "simultaneous children cannot keep each other working" \
+  "$($T display -p -t "$REC" '#{@pitwall_state} #{@pitwall_delegated}')" 'done 0'
 
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover SubagentStop '{"session_id":"recover-old","agent_id":"second","background_tasks":[]}'

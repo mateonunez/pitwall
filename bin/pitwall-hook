@@ -209,15 +209,16 @@ EOF
 live_foreground='#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}'
 live_finished='#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}'
 [ "${PITWALL_CLAUDE_EXPECT_FOREGROUND:-$old_foreground}" = "$old_foreground" ] || exit 0
-if [ "$harness" = claude ] && [ -n "$delegate_ids" ]; then
+resolve_delegation() {
   for child in $delegate_ids; do
     case $old_finished in *":$child:"*) delegated=$((delegated - 1)) ;; esac
   done
-fi
-[ -z "$delegated" ] || [ "$delegated" -eq 0 ] || state=working
+  [ -z "$delegated" ] || [ "$delegated" -eq 0 ] || state=working
+}
 case $harness:$event in
   claude:Stop | claude:StopFailure | claude:SessionEnd)
-    [ -z "$sid" ] || [ -z "$stored" ] || [ "$sid" = "$stored" ] || exit 0 ;;
+    [ -z "$sid" ] || [ -z "$stored" ] || [ "$sid" = "$stored" ] || exit 0
+    [ "$event" != Stop ] || resolve_delegation ;;
   claude:SubagentStop)
     [ -n "$sid" ] && [ "$sid" = "$stored" ] && [ "$current" != gone ] || exit 0
     json_field agent_id
@@ -229,6 +230,9 @@ case $harness:$event in
           "set -pa -t '$TMUX_PANE' @pitwall_claude_finished ':$value:'" >/dev/null 2>&1 ;;
     esac
     [ -n "$delegated" ] || exit 0
+    # Another child can publish its own completion while this snapshot is in flight.
+    [ -z "$delegate_ids" ] || old_finished=$(tmux display -p -t "$TMUX_PANE" "$live_finished" 2>/dev/null)
+    resolve_delegation
     case $current in
       asking | gone) exit 0 ;;
       working)
