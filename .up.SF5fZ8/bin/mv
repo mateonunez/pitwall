@@ -1,4 +1,0 @@
-#!/bin/sh
-"${PITWALL_TEST_MV}" "$@" || exit
-for dest do :; done
-if [ "$dest" = "$PITWALL_TEST_RECIPE" ]; then printf '# edited immediately after save\n' >>"$dest"; fi

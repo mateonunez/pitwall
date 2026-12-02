@@ -1,4 +1,0 @@
-name = "repo"
-workspace = "uprepo"
-[[tab]] name = "r1"
-run = "sleep 303"
