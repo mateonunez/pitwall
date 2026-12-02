@@ -1,6 +1,6 @@
 # Local counts of explicit feature use. Looping hooks and background refreshes do not write to this directory.
 FEATURE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/features
-FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite handoff-create handoff-import handoff-list handoff-open handoff-queue handoff-stage inbox interrupt lane-list lane-stats mark-read move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-picker search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
+FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite inbox interrupt lane-list lane-stats mark-read move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-picker search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
 
 feature_use() (
   [ "${PITWALL_FEATURE_USAGE:-on}" != off ] || return 0

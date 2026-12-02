@@ -23,6 +23,6 @@ jobs:
             sh -n "$script" || exit 1
           done
           bash -n bin/pitwall-dash
-          python3 -m py_compile bin/pitwall-stats bin/pitwall-quota bin/pitwall-usage bin/pitwall-handoff lib/pitwall_panel.py plugins/opentimeline/bin/opentimeline test/panels.py
+          python3 -m py_compile bin/pitwall-stats bin/pitwall-quota bin/pitwall-usage lib/pitwall_panel.py plugins/opentimeline/bin/opentimeline test/panels.py
       - name: Checks
         run: test/run.sh

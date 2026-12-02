@@ -62,7 +62,8 @@ hook "$P2" PreToolUse;        eq "PreToolUse → working" "$(state s:two)" worki
 sleep 0.5
 eq "working starts the spinner ticker" "$($T display -p '#{?#{@pitwall_tick_pid},yes,no} #{?#{@pitwall_spin},yes,no}')" "yes yes"
 hook "$P2" PermissionRequest; eq "PermissionRequest → asking" "$(state s:two)" asking
-sleep 1.6
+i=0
+while [ -n "$($T show -gqv @pitwall_tick_pid)" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "ticker stops once nothing works" "$($T display -p '#{?#{@pitwall_tick_pid},running,stopped}')" stopped
 hook "$P2" Notification '{"notification_type":"idle_prompt"}'; eq "idle Notification keeps state" "$(state s:two)" asking
 hook "$P2" PostToolUse;       eq "PostToolUse → working" "$(state s:two)" working
@@ -314,7 +315,7 @@ if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
 # Feature use is independent of lanes and reports both time windows and unobserved features.
 FEATURE_TEST=$(mktemp -d); ISOLATED="$ISOLATED $FEATURE_TEST"
 feature_test() { XDG_STATE_HOME="$FEATURE_TEST" "$ROOT/bin/pitwall" "$@"; }
-eq "a fresh feature report includes unused actions" "$(feature_test features | awk '$1 == "handoff-stage" { print $2, $3, $4 }')" "0 0 0"
+eq "a fresh feature report includes unused actions" "$(feature_test features | awk '$1 == "inbox" { print $2, $3, $4 }')" "0 0 0"
 (
   XDG_STATE_HOME=$FEATURE_TEST
   . "$ROOT/lib/pitwall-features.sh"
@@ -407,14 +408,8 @@ case $1 in
     fi
     printf 'pin\tt1\tk:⏎\n'
     printf 'unit\ttrack\ttracks\nbadge\t{green}♪\nright\tdemo totals\nhead\tQUEUE\tcount timeline\nrow\tt1\t{green}▶\tFirst song alpha\t{dim}3:12\tfirst song\talpha\t0\nrow\tt2\t{muted}·\tSecond song\t{dim}4:01\tsecond song\t\t0\nact\tt1\tplay\t⏎\tPlay it\tStarts the track.\trun\nact\tt1\tcopy\ty\tCopy the title\tInto the clipboard.\tcopy\tFirst song alpha\nside\tt1\t{dim}\t{green}NOW{/} PLAYING\nside\tt1\t{bold}{text}\tFirst song alpha\n'
-    printf 'head\tCOLLECTIONS\tspotlight\nrow\tc1\t♫\tRoad music\t\troad music\nact\tc1\tbrowse\t⏎\tBrowse collection\t\tpage\tcollection\nact\tc1\thandoff\th\tImport fixture story\t\trun\tctrl-q\n' ;;
+    printf 'head\tCOLLECTIONS\tspotlight\nrow\tc1\t♫\tRoad music\t\troad music\nact\tc1\tbrowse\t⏎\tBrowse collection\t\tpage\tcollection\n' ;;
   act)
-    if [ "$2" = handoff ]; then
-      printf 'handoff\t'
-      printf '# Fixture story\n\nThe first check passed.' | base64 | tr -d '\n'
-      printf '\n'
-      exit 0
-    fi
     while [ -f "$here/action-wait" ]; do sleep 0.1; done
     echo "$2 $3" >>"$here/acts"
     printf 'notice\tplaying %s\n' "$3"
@@ -743,11 +738,10 @@ eq "with the search empty, who waits for you comes first" "$(screen | grep -A1 '
 eq "the Lanes footer keeps Git and editor shortcuts in the actions menu" "$(screen | tail -1 | grep -c 'diff nvim git pr')" 0
 $B resize-window -t ui: -x 76 -y 25
 until_screen '^─\{76\}$'
-until_screen 'ctrl-q  create handoff'
 until_screen 'ctrl-z  inbox'
 until_screen 'shift-tab  previous'
-eq "a narrow footer shows handoff and Inbox together before secondary shortcuts" \
-  "$(screen | tail -4 | awk '/ctrl-q  create handoff.*ctrl-z  inbox/ { primary=NR } /shift-tab  previous/ { previous=NR } END { print (primary && previous && primary < previous) }')" 1
+eq "a narrow footer shows Inbox before secondary shortcuts" \
+  "$(screen | tail -4 | awk '/ctrl-z  inbox/ { primary=NR } /shift-tab  previous/ { previous=NR } END { print (primary && previous && primary < previous) }')" 1
 $B resize-window -t ui: -x 150 -y 45
 keys Right
 until_screen 'Open the worktree.s diff in lumen'
@@ -758,10 +752,17 @@ esc
 lane oss:delta asking; lane lab:beta done
 $B set -p -t lab:alpha @pitwall_since "$((now - 1200))" \; set -p -t oss:delta @pitwall_since "$((now - 600))" \; set -p -t lab:beta @pitwall_since "$((now - 1800))"
 $B set -p -t lab:alpha @pitwall_question 'Approve the fixture?'
+archive="$XDG_STATE_HOME/pitwall/handoffs"
+mkdir -p "$archive"
+printf 'Saved before the update\n' >"$archive/a1000000000000000000000000000000.md"
+$B set -p -t lab:gamma @pitwall_handoff a1000000000000000000000000000000 \; set -pF -t lab:gamma @pitwall_handoff_recipient '#{pane_pid}:#{@pitwall_session}'
 keys -l INBOX; keys Enter
+until_screen 'Inbox · filter lanes'
 until_screen '◆ delta' && until_screen '✓ beta'
 eq "Inbox sorts questions by wait and keeps only actionable lanes" "$(screen | awk '/◆ (alpha|delta) |✓ beta / { sub(/^.*[◆✓] /, ""); print $1 }' | tr '\n' ' ') $(lanes_shown)" "alpha delta beta  3"
 until_screen 'Approve the fixture?'
+eq "the Inbox ignores an old queued handoff and preserves its note" \
+  "$(screen | grep -cE '^[^│]*(HANDOFFS|lab/gamma)[^│]*│') $(cat "$archive/a1000000000000000000000000000000.md")" "0 Saved before the update"
 keys -l beta; keys Right
 until_screen 'Mark as read'
 $B set -p -t lab:beta @pitwall_since "$now"
@@ -869,10 +870,13 @@ keys Enter
 until_screen 'SESSIONS' && eq "Settings opens Usage with every lane in the table" "$(screen | grep -c 'LANE  *AGENT  *MODEL  *CTX  *TOKENS  *CACHED  *COST  *TURNS  *TODAY  *WAITED') $(screen | grep -cE '(alpha|beta|gamma|delta)  +codex')" "1 4"
 until_screen 'find sessions: lane'
 usage_order() { sed 's/^▌/ /' | awk '$3 == "codex" && $2 ~ /^(alpha|beta|gamma|delta)$/ { print $2 }'; }
+usage_rows=$(screen | usage_order)
 keys NPage
+until_screen "^▌.* $(printf '%s\n' "$usage_rows" | tail -1) "
 page_screen=$(screen)
 eq "Page Down reaches the last lane, skipping section text" "$(printf '%s\n' "$page_screen" | awk '/^▌/ { print $3; exit }')" "$(printf '%s\n' "$page_screen" | usage_order | tail -1)"
 keys PPage
+until_screen "^▌.* $(printf '%s\n' "$usage_rows" | head -1) "
 page_screen=$(screen)
 eq "Page Up returns to the first lane" "$(printf '%s\n' "$page_screen" | awk '/^▌/ { print $3; exit }')" "$(printf '%s\n' "$page_screen" | usage_order | head -1)"
 keys -l gam
@@ -899,6 +903,7 @@ until_screen 'WAITING FOR YOU' && eq "shift-tab leaves a plugin action menu and 
 
 keys -l alpha; keys Right
 until_screen 'ACTIONS ON ALPHA' && keys -l v
+until_screen '● .*alpha'
 eq "right arrow, then v, selects the lane" "$(row alpha | grep -c '●')" 1
 lane lab:alpha idle # alpha leaves "who waits for you" for lab's lanes: rows re-sort under the selection
 sleep 1.6
@@ -915,22 +920,30 @@ until_screen '● ○ beta' && eq "ctrl-v selects the lane mid-search, and the s
 esc
 keys -l gamma; keys Right
 until_screen 'ACTIONS ON GAMMA' && keys -l m
-until_screen 'MOVE 2 LANES TO' && keys -l parked && keys Enter
-sleep 0.8
+until_screen 'MOVE 2 LANES TO' && keys -l parked
+until_screen 'New workspace «parked»' && keys Enter
+until_screen 'moved to parked'
 eq "move takes exactly the selection" "$($B list-windows -t '=parked' -F '#W' | sort | tr '\n' ' ')" "alpha beta "
 eq "and leaves the rest where it was" "$($B list-windows -t '=lab' -F '#W' | tr '\n' ' ')" "gamma "
 eq "and clears the selection" "$(screen | grep -c 'selected')" 0
 
 keys -l gamma; keys C-r # ctrl+letter acts mid-search
+until_screen 'rename tab ❯ gamma'
 $B send-keys -t ui BSpace BSpace BSpace; sleep 0.6; keys -l m2; keys Enter
+until_screen 'tab renamed: gam2'
 eq "r renames the tab" "$($B list-windows -t '=lab' -F '#W')" gam2
-keys -l parked; n=0; while ! screen | grep -q '▌.*▣ parked' && [ $n -lt 6 ]; do keys C-n; n=$((n + 1)); done; keys Right
+keys -l parked
+until_screen '▣ parked'
+n=0; while ! screen | grep -q '▌.*▣ parked' && [ $n -lt 6 ]; do keys C-n; n=$((n + 1)); done
+until_screen '▌.*▣ parked' && keys Right
 until_screen 'ACTIONS ON PARKED' && keys -l r
+until_screen 'rename workspace ❯ parked'
 $B send-keys -t ui BSpace BSpace BSpace BSpace BSpace BSpace; sleep 0.6; keys -l later; keys Enter
+until_screen 'workspace renamed: later'
 eq "r on a workspace renames it" "$($B has-session -t '=later' 2>/dev/null && echo later)" later
 keys -l undo
 until_screen 'Undo the last move (2 tabs back)' && keys Enter
-sleep 0.8
+until_screen 'moved back'
 eq "u puts the tabs of the last move back" "$($B list-windows -t '=lab' -F '#W' | sort | tr '\n' ' ')" "alpha beta gam2 "
 keys -l up
 until_screen 'UP A WORKSPACE' && eq "«up» lists the recipes, with how much of each is up" "$(screen | grep -c 'demo .*uplab · 2 tabs · down')" 1
@@ -952,7 +965,7 @@ esc
 keys -l eps; keys C-v; esc; keys -l zet; keys C-v; esc
 keys C-x
 until_screen 'close 2 lanes' && keys -l y
-sleep 0.8
+until_screen '2 lanes closed'
 eq "ctrl-x with two lanes selected closes both, once you say y" "$($B list-windows -t '=lab' -F '#W' | grep -c 'eps\|zet') $(screen | grep -c selected)" "0 0"
 
 # Opened from a lane, the dashboard starts on it; M moves it and takes you along, closing the dashboard.
@@ -1003,121 +1016,6 @@ until_screen '▌.*Find a recoverable lane'
 keys Enter
 until_screen 'rescue/beta'
 
-# Both a lane checkpoint and a plugin import use the same recipient picker and stage a draft.
-$B kill-session -t '=ui'
-$B run-shell "'$ROOT/bin/pitwall' plugin _index"
-printf 'keep the fixture changes\n' >"$SAVED_REPO/changed.txt"
-SINK="$RECOVERY_STATE/staged"
-cat >"$RECOVERY_STATE/sink.py" <<'PY'
-import os
-import sys
-
-with open(sys.argv[1], "ab", buffering=0) as destination:
-    while True:
-        data = os.read(0, 4096)
-        if not data:
-            break
-        destination.write(data)
-PY
-$B new-session -d -s transfer -n checkpoint-source -c "$SAVED_REPO"
-lane transfer:checkpoint-source done
-RECIPIENT=$($B new-window -d -P -F '#{pane_id}' -t '=transfer:' -n checkpoint-reader \
-  "stty -echo -icanon; exec python3 '$RECOVERY_STATE/sink.py' '$SINK'")
-$B set -p -t "$RECIPIENT" @pitwall_state idle \; set -p -t "$RECIPIENT" @pitwall_harness hermes \; set -p -t "$RECIPIENT" @pitwall_session fixture-reader
-open_handoff_ui() { $B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color '$BASH_BIN' '$ROOT/bin/pitwall-dash'"; }
-open_handoff_ui
-until_screen 'checkpoint-source'
-keys -l checkpoint-source; keys Right
-until_screen 'Create a handoff.*h  \^q'
-esc
-keys -l checkpoint-source
-until_screen 'ctrl-q  create handoff'
-keys C-q
-until_screen 'handoff title'
-keys -l 'Spotify playlist context'; keys Enter
-until_screen 'handoff note'
-keys -l 'Keep the fix and run the check. Decision: https://example.test/events/playlist'
-until_screen 'Keep the fix and run the check' && keys Enter
-until_screen 'STAGE HANDOFF FOR'
-until_screen 'Keep the fix and run the check'
-until_screen 'Branch: rescue-main'
-until_screen 'changed.txt'
-keys -l checkpoint-reader; keys Enter
-until_screen 'y  stage draft for transfer/checkpoint-reader'
-until_screen 'ctrl-o  open full handoff'
-until_screen 'ctrl-g  open source link'
-until_screen 'Press Enter there to send it'
-eq "reviewing a handoff leaves the destination input alone" "$(wc -c <"$SINK" | tr -d ' ')" 0
-$B set -p -t "$RECIPIENT" @pitwall_session fixture-replacement
-keys y
-until_screen 'the destination changed'
-eq "a replacement session receives no draft" "$(wc -c <"$SINK" | tr -d ' ')" 0
-keys Enter
-until_screen 'leave in Inbox'
-$B resize-window -t ui: -x 78 -y 30
-until_screen '^─\{78\}$'
-keys q
-until_screen 'Handoff left in Inbox'
-until_screen 'ctrl-z  inbox'
-until_screen 'shift-tab  previous'
-eq "the queue notice and navigation hints remain readable together" \
-  "$(screen | tail -4 | awk '/Handoff left in Inbox/ { notice=1 } /ctrl-z  inbox/ { inbox=1 } /shift-tab  previous/ { previous=1 } END { print (notice && inbox && previous) }')" 1
-$B resize-window -t ui: -x 150 -y 45
-eq "leaving a handoff in Inbox does not type into the lane" "$(wc -c <"$SINK" | tr -d ' ')" 0
-H_ID=$(XDG_STATE_HOME="$RECOVERY_STATE" "$ROOT/bin/pitwall" handoff list | awk 'NR == 1 { print $1 }')
-$B kill-window -t '=transfer:checkpoint-source'
-$B set -p -t "$RECIPIENT" @pitwall_state working
-keys C-z; keys -l checkpoint-reader
-until_screen 'HANDOFFS'
-until_screen '▌.*transfer/checkpoint-reader.*working'
-keys Enter
-until_screen 'Keep the fix and run the check'
-until_screen 'choose an idle agent'
-keys y
-eq "reviewing a queued handoff for a busy agent leaves its input alone" "$(wc -c <"$SINK" | tr -d ' ')" 0
-esc
-$B set -p -t "$RECIPIENT" @pitwall_state idle
-until_screen '▌.*transfer/checkpoint-reader.*idle'
-keys Enter
-until_screen 'y  stage draft for transfer/checkpoint-reader'
-keys y
-i=0; until grep -q 'Read the handoff file' "$SINK" || [ $i -ge 40 ]; do sleep 0.1; i=$((i + 1)); done
-eq "a handoff stages just the saved file reference without Enter" "$(python3 - "$SINK" "$H_ID" <<'PY'
-import sys
-from pathlib import Path
-
-data = Path(sys.argv[1]).read_bytes()
-print(int(bool(sys.argv[2]) and (sys.argv[2] + ".md").encode() in data and b"\r" not in data and b"\n" not in data))
-PY
-)" 1
-eq "staging a queued handoff clears its Inbox mark" "$($B show -pqv -t "$RECIPIENT" @pitwall_handoff)" ''
-i=0
-while $B has-session -t '=ui' 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
-open_handoff_ui
-until_screen 'WORKSPACES'
-keys -l handoffs; keys Enter
-until_screen 'Spotify playlist context'
-keys Enter
-until_screen 'Keep the fix and run the check'
-esc; esc
-keys BTab
-until_screen 'Plugins · find an integration'
-keys -l Demo; keys Enter
-until_screen 'Road music'
-keys -l road; keys Right
-until_screen 'Import fixture story.*h  \^q'
-esc
-keys -l road; keys C-q
-until_screen 'STAGE HANDOFF FOR'
-until_screen 'The first check passed.'
-eq "a plugin handoff is also kept with the native checkpoints" \
-  "$(XDG_STATE_HOME="$RECOVERY_STATE" "$ROOT/bin/pitwall" handoff list | grep -c 'Fixture story')" 1
-eq "the two handoff paths count completed saves, imports, queues and stages" \
-  "$(XDG_STATE_HOME="$RECOVERY_STATE" "$ROOT/bin/pitwall" features | awk '$1 ~ /^handoff-(create|import|queue|stage)$/ { print $1, $4 }')" \
-  "$(printf '%s\n' 'handoff-create 1' 'handoff-import 1' 'handoff-queue 1' 'handoff-stage 1')"
-eq "the explicit plugin visit and action count once each despite background reads" \
-  "$(XDG_STATE_HOME="$RECOVERY_STATE" "$ROOT/bin/pitwall" features | awk '$1 ~ /^plugin\.demo\.(action|view)$/ { print $1, $4 }')" \
-  "$(printf '%s\n' 'plugin.demo.action 1' 'plugin.demo.view 1')"
 mkdir -p "$RECOVERY_STATE/personal project/nested" "$RECOVERY_STATE/personal project-other" "$RECOVERY_STATE/dotfiles"
 $B new-session -d -s scope -n personal -c "$RECOVERY_STATE/personal project/nested"
 $B new-window -d -t '=scope:' -n outsider -c "$RECOVERY_STATE/personal project-other"
@@ -1134,70 +1032,7 @@ eq "a missing workspace never falls back to a prefix or the global list" \
   "$(scoped_pitwall ls --workspace scop --json >/dev/null 2>&1 && echo leaked || echo refused)" refused
 empty_output=$(scoped_pitwall ls --workspace scope --root "$SAVED_REPO" --json)
 eq "a loaded workspace with no matches returns an empty list successfully" "$? $empty_output" '0 []'
-HERE_PANE=$($B display -p -t '=scope:personal' '#{pane_id}')
-HERE_HANDOFF=$(printf 'Scoped continuation\n' | TMUX_PANE="$HERE_PANE" scoped_pitwall handoff save --here)
-eq "save --here uses the invoking pane and local note" \
-  "$(scoped_pitwall handoff show "$HERE_HANDOFF" | grep -Ec 'Handoff from scope/personal|Scoped continuation')" 2
 $B kill-server
-
-# Find and reopen the same work after the server that created it has stopped.
-B="tmux -L pitwall-handoff-reopen-$$"
-mkdir -p "$RECOVERY_STATE/test-bin"
-cat >"$RECOVERY_STATE/test-bin/open" <<'SH'
-#!/bin/sh
-printf '%s\n' "$1" >"$XDG_STATE_HOME/opened"
-SH
-chmod +x "$RECOVERY_STATE/test-bin/open"
-SINK="$RECOVERY_STATE/reopened-input"
-RECIPIENT=$($B -f /dev/null new-session -d -P -F '#{pane_id}' -s tomorrow -n new-reader \
-  "stty -echo -icanon; exec python3 '$RECOVERY_STATE/sink.py' '$SINK'")
-$B set-environment -g XDG_STATE_HOME "$RECOVERY_STATE"
-$B set -g @pitwall-state-fmt '#{@pitwall_state}' \
-  \; set -p -t "$RECIPIENT" @pitwall_state idle \
-  \; set -p -t "$RECIPIENT" @pitwall_harness hermes \
-  \; set -p -t "$RECIPIENT" @pitwall_session new-reader
-$B new-session -d -s ui -x 150 -y 45 \
-  "env PATH='$RECOVERY_STATE/test-bin:$PATH' TERM=xterm-256color '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
-until_screen 'new-reader'
-keys -l 'playlist spotify'
-until_screen '▌.*Spotify playlist context'
-until_screen '⏎  open handoff'
-keys Enter
-until_screen 'Saved folder is available'
-until_screen 'Keep the fix and run the check'
-until_screen 'ctrl-g  open source link'
-keys C-g
-i=0; until [ -s "$RECOVERY_STATE/opened" ] || [ "$i" -ge 40 ]; do sleep 0.1; i=$((i + 1)); done
-eq "opening a handoff decision uses the saved URL" "$(cat "$RECOVERY_STATE/opened")" 'https://example.test/events/playlist'
-esc
-until_screen '▌.*Spotify playlist context'
-mv "$SAVED_REPO" "$RECOVERY_STATE/moved project"
-keys Enter
-until_screen 'Saved folder is missing'
-keys -l new-reader; keys Enter
-until_screen 'y  stage draft for tomorrow/new-reader'
-eq "search and review in the new server leave the recipient alone" "$(wc -c <"$SINK" | tr -d ' ')" 0
-keys y
-i=0; until grep -Fq "$H_ID.md" "$SINK" || [ $i -ge 40 ]; do sleep 0.1; i=$((i + 1)); done
-eq "the new server stages the original saved checkpoint as a draft" "$(
-  python3 -c 'import sys; data=open(sys.argv[1],"rb").read(); print(int((sys.argv[2]+".md").encode() in data and b"\r" not in data and b"\n" not in data))' "$SINK" "$H_ID"
-)" 1
-eq "explicitly reopening a saved checkpoint counts as feature use" \
-  "$(XDG_STATE_HOME="$RECOVERY_STATE" "$ROOT/bin/pitwall" features | awk '$1 == "handoff-open" { print $4 }')" 3
-$B kill-server
-
-PREFIX_STATE="$RECOVERY_STATE/prefix-check"
-PREFIX_DIR="$PREFIX_STATE/pitwall/handoffs"
-mkdir -p "$PREFIX_DIR"
-printf 'first checkpoint\n' >"$PREFIX_DIR/a1000000000000000000000000000000.md"
-show_prefix() { XDG_STATE_HOME="$PREFIX_STATE" PITWALL_FEATURE_USAGE=off "$ROOT/bin/pitwall" handoff show "$1"; }
-eq "show reads a handoff by its unique prefix" "$(show_prefix a1)" "first checkpoint"
-printf 'second checkpoint\n' >"$PREFIX_DIR/a1111111111111111111111111111111.md"
-short_status=0
-short_output=$(show_prefix a1 2>"$PREFIX_STATE/error") || short_status=$?
-eq "show rejects a shared prefix without reading either checkpoint" "$short_status $short_output" "1 "
-eq "a full ID still selects a checkpoint with a shared prefix" \
-  "$(show_prefix a1111111111111111111111111111111)" "second checkpoint"
 
 # --- feature preview: Settings, opt-in routing and session labels ---------------------------------------------
 B="tmux -L pitwall-preview-$$"
@@ -1315,7 +1150,7 @@ eq "the dashboard persists the feature preview setting" "$(cat "$XDG_CONFIG_HOME
 $B resize-window -t ui -x 150 -y 45
 until_screen '────────────────────────────────────────────────────────────────────────────────'
 keys BTab
-until_screen 'lanes · handoffs · workspaces'
+until_screen 'lanes · workspaces'
 until_screen 'Planned' absent
 until_workspace working
 eq "enabling the preview routes an existing tab without enrollment" "$(preview_ws) $($B display -p -t "$PREVIEW_PANE" '#{window_id}')" "working $PREVIEW_WIN"
@@ -1399,9 +1234,9 @@ until_screen 'other-build'
 until_screen '○ review-build' absent
 esc
 $B set -p -t "$SECOND_PREVIEW" @pitwall_session replacement
-eq "labels stay with the original session when a pane is reused" "$(preview_cli _lanes | awk -F '\t' '$4 == "other-build" { print $18 }')" ''
+eq "labels stay with the original session when a pane is reused" "$(preview_cli _lanes | awk -F '\t' '$4 == "other-build" { print $17 }')" ''
 $B set -p -t "$SECOND_PREVIEW" @pitwall_session second-preview
-eq "a resumed agent gets its labels back" "$(preview_cli _lanes | awk -F '\t' '$4 == "other-build" { print $18 }')" 'launch qa'
+eq "a resumed agent gets its labels back" "$(preview_cli _lanes | awk -F '\t' '$4 == "other-build" { print $17 }')" 'launch qa'
 mix=$($B split-window -dP -F '#{pane_id}' -t "$PREVIEW_PANE")
 # Even a shell with leftover lane metadata keeps a mixed tab where it is.
 lane "$mix" idle
@@ -1454,6 +1289,9 @@ preview_cli settings idle-after 3
 INPUT=$($B new-window -dP -F '#{pane_id}' -t project: -n native-input "exec python3 '$XDG_STATE_HOME/native-input.py'")
 $B set -p -t "$INPUT" @pitwall_state idle \; set -p -t "$INPUT" @pitwall_session native-input \; set -p -t "$INPUT" @pitwall_harness codex
 input_workspace() { $B display -p -t "$INPUT" '#{session_name}'; }
+# The draft probe needs the fixture's prompt, which may appear after new-window returns.
+i=0
+until $B capture-pane -pt "$INPUT" | grep -q 'Write a prompt' || [ "$i" -ge 40 ]; do sleep .1; i=$((i + 1)); done
 preview_cli _route
 eq "a quiet tab waits in Review before the Idle timeout" "$(input_workspace)" review
 i=0
@@ -1660,7 +1498,7 @@ eq "lane JSON reports both activity markers for the correct pane" \
   "$(preview_cli ls --json | python3 -c 'import json, sys; l = next(l for l in json.load(sys.stdin) if l["id"] == sys.argv[1]); print(l["monitoring"], l["failed"])' "$PASSIVE")" 'True True'
 $B kill-session -t '=ui'
 $B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color PITWALL_FROM=$PASSIVE '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
-until_screen 'lanes · handoffs · workspaces'
+until_screen 'lanes · workspaces'
 keys -l monitoring
 until_screen '▌.*activity-fixture'
 until_screen 'Background monitor active'

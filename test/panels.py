@@ -1,5 +1,4 @@
 """Check that cached records are available before the live reads."""
-import base64
 from contextlib import redirect_stdout
 import io
 import os
@@ -34,7 +33,8 @@ class Panels(unittest.TestCase):
         config = Path(context["CONFIG"])
         config.parent.mkdir()
         config.write_text(f"http://127.0.0.1:9\n{token}\n")
-        data = {"groups": [{"name": "Project", "stories": [{"conversationId": "s", "title": "Last story"}]}]}
+        story = {"conversationId": "s", "title": "Last story", "changes": [{"eventId": "fixture-event"}]}
+        data = {"groups": [{"name": "Project", "stories": [story]}]}
 
         def render(reply):
             with patch.dict(context, {"options": lambda: {"web": "", "repo": "", "dir": "", "agent": ""},
@@ -43,7 +43,14 @@ class Panels(unittest.TestCase):
                     view()
             return output.getvalue()
 
-        self.assertIn("Last story", render(lambda *args: (200, data)))
+        live = render(lambda *args: (200, data))
+        self.assertIn("Last story", live)
+        actions = [line.split("\t") for line in live.splitlines() if line.startswith("act\ts\t")]
+        self.assertEqual(
+            [(action[2], action[6], action[7]) for action in actions],
+            [("open", "open", "http://127.0.0.1:9/events/fixture-event"),
+             ("copy", "copy", "http://127.0.0.1:9/events/fixture-event")],
+        )
         self.assertFalse(self.preview.exists())
 
         def offline(*args):
@@ -91,50 +98,6 @@ class Panels(unittest.TestCase):
         self.preview.unlink()
         self.assertIn("before", sample("123.2", read_first))
 
-    def test_timeline_handoff(self):
-        act = runpy.run_path(str(OT))["act"]
-        exported = "/v1/events/12345678-1234-1234-1234-123456789012/export"
-        data = {"groups": [{"stories": [{"conversationId": "story", "title": "Review",
-                                        "changes": [{"eventId": exported.split("/")[3], "summary": "Run the check"}]}]}]}
-        calls = []
-
-        def read(url, path, credential):
-            self.assertEqual((url, credential), ("http://localhost:4431", "seat"))
-            calls.append(path)
-            replies = {
-                "/v1/today": data,
-                exported: {"snapshot": "100", "nextCursor": "30", "markdown": "## First page\nCheckpoint"},
-                exported + "?snapshot=100&cursor=30": {"snapshot": "100", "nextCursor": None, "markdown": "## Final page"},
-            }
-            return 200, replies[path]
-
-        connected = ("http://localhost:4431", "fixture", 1, "seat")
-        patches = {"call": read, "connection": lambda: connected, "options": lambda: {"web": ""}}
-        with patch.dict(act.__globals__, patches), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(act("handoff", "story"), 0)
-        kind, payload = output.getvalue().strip().split("\t")
-        self.assertEqual(kind, "handoff")
-        note = base64.b64decode(payload).decode()
-        self.assertIn("# OpenTimeline · Review", note)
-        self.assertIn("http://localhost:4430/events/", note)
-        self.assertIn("Run the check", note)
-        self.assertIn("## First page\nCheckpoint\n## Final page", note)
-        self.assertEqual(calls, ["/v1/today", exported, exported + "?snapshot=100&cursor=30"])
-
-        def deny_export(url, path, credential):
-            if path == "/v1/today":
-                return read(url, path, credential)
-            raise HTTPError("", 403, "Forbidden", {}, None)
-
-        with patch.dict(act.__globals__, {**patches, "call": deny_export}), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(act("handoff", "story"), 0)
-        self.assertEqual(output.getvalue(), "notice\tOpenTimeline could not read this story\n")
-        with patch.dict(act.__globals__, patches), patch.dict(act.__globals__, {
-            "connection": unittest.mock.Mock(side_effect=[connected, (*connected[:3], "other-seat")]),
-        }), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(act("handoff", "story"), 0)
-        self.assertEqual(output.getvalue(), "notice\tOpenTimeline could not read this story\n")
-
     def test_timeline_space_context(self):
         run = runpy.run_path(str(OT))["cmd"]
         allowed = "12345678-1234-1234-1234-123456789012"
@@ -150,7 +113,9 @@ class Panels(unittest.TestCase):
             if path == "/v1/events?space=mate&limit=30&q=local+story":
                 return 200, {"items": list(records.values())}
             if path == f"/v1/events/{allowed}/export":
-                return 200, {"markdown": "Local evidence\n", "nextCursor": None}
+                return 200, {"markdown": "Local evidence", "snapshot": "100", "nextCursor": "30"}
+            if path == f"/v1/events/{allowed}/export?snapshot=100&cursor=30":
+                return 200, {"markdown": "Next page", "snapshot": "100", "nextCursor": None}
             return 200, records[path.split("/")[-1]]
 
         patches = {"connection": lambda: ("http://localhost:4431", "fixture", 1, "seat"),
@@ -161,7 +126,7 @@ class Panels(unittest.TestCase):
             self.assertNotIn("Outside story", output.getvalue())
         with patch.dict(run.__globals__, patches), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(run(["context", "--space", "mate", allowed]), 0)
-            self.assertIn("Local evidence", output.getvalue())
+            self.assertIn("Local evidence\nNext page", output.getvalue())
         with patch.dict(run.__globals__, patches), redirect_stdout(io.StringIO()) as output, patch("sys.stderr", io.StringIO()):
             self.assertEqual(run(["context", "--space", "mate", outside]), 1)
             self.assertEqual(output.getvalue(), "")

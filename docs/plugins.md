@@ -84,8 +84,6 @@ An action's verb says what the dashboard does with it:
 
 `act` answers with lines such as `notice <text>`, `refresh`, `open <url>` and `copy <text>`. The dashboard runs one plugin action at a time. Use `refresh<TAB>root` when only the main plugin view needs refreshing. A plain `refresh` also refreshes the originating detail page while it is still open.
 
-An explicit `run` action can return one `handoff<TAB><base64>` record, with UTF-8 Markdown up to 64 KiB before encoding. Start with a Markdown heading for the saved handoff's label. Pitwall stores the result privately and offers its recipient picker. The user reviews the context, confirms the destination, and submits the staged draft in that lane. OpenTimeline uses this to import a story using its connected seat.
-
 Text in `badge`, `row` glyph and meta, and `side` can carry colours: `{amber}` `{red}` `{green}` `{blue}` `{text}` `{muted}` `{dim}` `{bold}`, and `{/}` to reset.
 
 ## Why it is shaped this way

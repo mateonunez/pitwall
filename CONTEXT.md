@@ -20,8 +20,7 @@ The words pitwall uses, and only those.
 - **Search**: what you type in the dashboard; every word must appear in a lane, a workspace, an action, a command or a plugin row included in the main search. Words that start an action's name (`rename`, `diff`, `move`) and words that find a lane suggest that action on that lane. With a leading `/`, the text searched in the lanes' recent output.
 - **Selection**: a set of lanes, kept as pane ids so it survives re-sorting. Actions apply to it when it is not empty, else to the lane under the cursor, and say which.
 - **Favorite**: a lane you starred. It stays at the top of Lanes across state changes, workspace moves and dashboard openings.
-- **Inbox**: questions, unread completions and queued handoffs across all workspaces. Questions and completions appear oldest first within each group.
-- **Handoff**: a private Markdown checkpoint holding a note and a lane's workspace metadata, or context imported from a plugin. Its title is searchable in Lanes and stays available across tmux restarts. Queuing links it to a recipient in the Inbox. Staging leaves a file reference in that idle agent's input for the user to submit.
+- **Inbox**: questions and unread completions across all workspaces, oldest first within each group.
 - **Dashboard**: the popup on `prefix Space`: one palette for lanes, workspaces, actions and commands. With the search empty, favorites come first, followed by lanes waiting for you and the remaining lanes in their groups.
 - **Action**: something you can do with what is under the cursor, listed by `→`, each on one key; the most used also run with `ctrl` + their key, even mid-search.
 - **View**: what the dashboard lists. `tab` switches among Lanes, Settings and Plugins. Usage opens from Settings, and an integration opens from Plugins.

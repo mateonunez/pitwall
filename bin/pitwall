@@ -20,7 +20,6 @@ pitwall: see and steer coding agents from tmux
   pitwall go @N             jump to a lane
   pitwall answer @N <1|2|3>  answer a lane that asks (one key, never to a lane that works)
   pitwall send @N <text>    write to a lane's agent and send it
-  pitwall handoff save <@N|--here> < note.md | list | show ID | stage ID @N
   pitwall next              jump to the next lane that is asking or done (cycles)
   pitwall dash              the dashboard (prefix Space opens it in a popup); board is the old name
   pitwall stats [@N]        model, context and tokens per lane, from the agents' transcripts
@@ -47,14 +46,14 @@ EOF
 }
 
 # One row per lane (a pane running an agent), tab-separated, ordered by what needs you:
-# rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite pending-handoff managed labels draft activity accent deferred-route. A window with several panes names them window.N.
+# rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite managed labels draft activity accent deferred-route. A window with several panes names them window.N.
 lanes() (
   workspace=${1:-} roots=${2:-}
   if [ -n "$workspace" ]; then set -- -s -t "=$workspace"; else set -- -a; fi
   fmt=$(tmux show -gqv @pitwall-state-fmt)
   [ -n "$fmt" ] || { echo "pitwall: not loaded in this tmux server (run pitwall.tmux)" >&2; exit 1; }
   activity="#{?#{==:#{@pitwall_automanaged},on},#{?$ACTIVITY_MONITOR,Monitoring ,}#{?$ACTIVITY_FAILED,Failed,},}"
-  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{==:#{@pitwall_handoff_recipient},#{pane_pid}:#{@pitwall_session}},#{?#{@pitwall_handoff},#{@pitwall_handoff},-},-}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}$TAB$activity$TAB#{E:@pitwall-workspace-accent}$TAB$ROUTE_DEFERRED") || exit 1
+  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}$TAB$activity$TAB#{E:@pitwall-workspace-accent}$TAB$ROUTE_DEFERRED") || exit 1
   printf '%s\n' "$rows" |
     PITWALL_LIST_WORKSPACE="$workspace" PITWALL_LIST_ROOTS="$roots" PITWALL_LABELS="$STATE/labels" awk -F '\t' '
       BEGIN { OFS = "\t"; split("asking done working idle gone", o, " "); for (i in o) rank[o[i]] = i
@@ -73,13 +72,13 @@ lanes() (
         if (t ~ /^[^A-Za-z0-9]+ /) sub(/^[^ ]+ /, "", t)           # spinner or ✳ in front of the task
         sub(/ \| [^|]*$/, "", t); $7 = t                         # Codex appends " | <dir>"
         labels = ""
-        if ($17 == 1 && $6 ~ /^[A-Za-z0-9_.-]+$/ && $9 ~ /^[A-Za-z0-9:_.-]+$/) {
+        if ($16 == 1 && $6 ~ /^[A-Za-z0-9_.-]+$/ && $9 ~ /^[A-Za-z0-9:_.-]+$/) {
           path = ENVIRON["PITWALL_LABELS"] "/" $6 ":" $9
           while ((getline word < path) > 0)
             if (word ~ /^[a-z0-9_-]+$/ && length(word) <= 32) labels = labels (labels ? " " : "") word
           close(path)
         }
-        $17 = labels
+        $16 = labels
         print rank[$1], $0
       }' |
     sort -t "$(printf '\t')" -k1,1n -k3,3 -k4,4
@@ -121,7 +120,7 @@ cmd_ls() {
     {
       t = $8
       ref = scoped ? $5 : "@" NR
-      activity = $20; sub(/ $/, "", activity)
+      activity = $19; sub(/ $/, "", activity)
       if (json == "--json")
         printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false")
       else
@@ -161,18 +160,6 @@ cmd_send() {
   [ "$(tmux display -p -t "$pane" '#{@pitwall_state}')" = gone ] && { echo "pitwall send: its agent has gone" >&2; exit 1; }
   tmux send-keys -t "$pane" -l -- "$*" && tmux send-keys -t "$pane" Enter && feature_use send
   echo "sent to $1"
-}
-
-cmd_handoff() {
-  case "${1:-}:$#" in
-    save:2)
-      if [ "$2" = --here ]; then pane=${TMUX_PANE:?pitwall handoff save --here needs a tmux pane}
-      else pane=$(resolve "$2") || return; fi
-      "$DIR/bin/pitwall-handoff" save-lane "$pane" && feature_use handoff-create ;;
-    stage:3) pane=$(resolve "$3") || return; "$DIR/bin/pitwall-handoff" stage "$2" "$pane" && feature_use handoff-stage ;;
-    list:1 | show:2) feature_use handoff-list; exec "$DIR/bin/pitwall-handoff" "$@" ;;
-    *) echo "usage: pitwall handoff save <@N|--here> < note.md | list | show ID | stage ID @N" >&2; return 1 ;;
-  esac
 }
 
 # Visiting a window: its panes that finished while you were away become idle (the tmux hook calls this).
@@ -372,7 +359,7 @@ cycle_workspace() {
 PLUGINS=${XDG_DATA_HOME:-$HOME/.local/share}/pitwall/plugins
 PINDEX=$STATE/plugins.tsv
 LANE_EVENTS='lane.state lane.urgent' # what plugins can listen to
-BUILTINS='ls peek go answer send handoff seen next dash board stats features settings plan quota saved restore forget new done ws up move install doctor demo keys plugin plugins version help'
+BUILTINS='ls peek go answer send seen next dash board stats features settings plan quota saved restore forget new done ws up move install doctor demo keys plugin plugins version help'
 
 manifest() { # manifest <dir> → key <tab> value, plugin.toml's top level (tables, if any, are not read)
   awk '
@@ -1329,7 +1316,6 @@ case ${1:-} in
   go) shift; cmd_go "$@" ;;
   answer) shift; cmd_answer "$@" ;;
   send) shift; cmd_send "$@" ;;
-  handoff) shift; cmd_handoff "$@" ;;
   seen) shift; cmd_seen "$@" ;;
   next) shift; cmd_next "${1:-}" ;;
   dash | board) exec "$DIR/bin/pitwall-dash" ;;
@@ -1377,7 +1363,6 @@ In the dashboard             ? (with the search empty) shows these there too
                    //text searches the lanes' output
   ctrl-n ctrl-e    down, up (the arrows too)
   ctrl-z           Inbox from Lanes; k marks a completion as read (search empty)
-  ctrl-q           create a handoff from a lane or import the selected story
   ⏎                go to the lane · switch to the workspace · a plugin row's first action · run the action
   1 2 3            answer the lane under the cursor when it asks (search empty)
   space            read the lane's whole output (search empty)
