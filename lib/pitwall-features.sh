@@ -1,6 +1,6 @@
-# Local counts of explicit feature use. Looping hooks and background refreshes do not write to this directory.
+# Local counts of feature use and changes to saved lane records.
 FEATURE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/features
-FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite inbox interrupt lane-list lane-stats mark-read move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-picker search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
+FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite inbox interrupt lane-list lane-stats mark-read monitor-detected monitor-expired move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-attempt restore-autosave restore-empty restore-expired restore-failed restore-lane restore-picker restore-unavailable review-ack search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
 
 feature_use() (
   [ "${PITWALL_FEATURE_USAGE:-on}" != off ] || return 0
@@ -16,7 +16,13 @@ feature_use() (
   now_epoch=$(date -u +%s) || return 0
   umask 077
   [ -d "$FEATURE_DIR" ] || mkdir -p "$FEATURE_DIR" || return 0
-  printf '%s\n' "$feature" >>"$FEATURE_DIR/$((now_epoch / 86400)).log"
+  pending=${PITWALL_FEATURE_COUNT:-1}
+  case $pending in '' | *[!0-9]*) return 0 ;; esac
+  [ "$pending" -le 100000 ] || return 0
+  while [ "$pending" -gt 0 ]; do
+    printf '%s\n' "$feature"
+    pending=$((pending - 1))
+  done >>"$FEATURE_DIR/$((now_epoch / 86400)).log"
 ) 2>/dev/null || true
 
 feature_report() (

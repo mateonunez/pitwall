@@ -86,6 +86,19 @@ recover Stop '{"session_id":"recover-old", "background_tasks": []}'
 eq "an empty snapshot removes monitoring even without a lane state change" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 0
 recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"shell","status":"running","command":"gh run watch 123; gh run view 123"},{"type":"shell","status":"running","command":"sleep 10 && gh pr checks 42 --watch"},{"type":"shell","status":"running","command":"gh pr checks 42"},{"type":"shell","status":"running","command":"echo gh run watch"},{"type":"shell","status":"running","command":"gh pr checks --repo \"example --watch\""},{"type":"shell","status":"completed","command":"gh run watch 456"}]}'
 eq "only running CI watches count, without keeping the turn working" "$(state "$REC") $($T display -p -t "$REC" '#{@pitwall_monitors}')" 'done 2'
+recover Stop '{"session_id":"recover-old","background_tasks":[{"type":"shell","status":"running","description":"  Wait for the external job to finish","command":"./job-status.sh 123"},{"type":"shell","status":"running","description":"Start the dev server","command":"pnpm dev"},{"type":"shell","status":"completed","description":"Wait until the tests finish","command":"./job-status.sh 456"}]}'
+eq "a running shell explicitly waiting on an external job is a monitor" \
+  "$(state "$REC") $($T display -p -t "$REC" '#{@pitwall_monitors}')" 'done 1'
+
+recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"native-a","type":"monitor","status":"running"},{"id":"shell-a","type":"shell","status":"running","description":"Wait for a job","command":"./job.sh"}]}'
+old_deadline=$(($(date +%s) - 1))
+$T set -p -t "$REC" @pitwall_monitor_until "$old_deadline"
+TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" _expire-monitor "$REC" recover-old "$((old_deadline - 1))"
+eq "an old monitor timer leaves a newer snapshot alone" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 2
+TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" _expire-monitor "$REC" recover-old "$old_deadline"
+eq "native monitors expire without clearing a live shell wait" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 1
+recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"native-a","type":"monitor","status":"running"},{"id":"shell-a","type":"shell","status":"running","description":"Wait for a job","command":"./job.sh"}]}'
+eq "the same expired native monitor cannot be revived by a stale snapshot" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 1
 recover Stop '{"session_id":"recover-old","background_tasks":[]}'
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover StopFailure '{"session_id":"recover-old","agent_id":"delegate","error":"rate_limit"}'
@@ -309,6 +322,52 @@ printf 'mystery\ts-myst\t/tmp\tgone\t1\tg\t2\t1\t%s\n' "$now" >"$LANES/s-myst"
 eq "restore knows how grok resumes" "$(pw restore --dry | grep -c '(grok)')" 1
 eq "an agent it does not know waits for @pitwall-resume-<agent>" "$(pw restore --dry | grep -c 'unknown agent mystery')$($T set -g @pitwall-resume-mystery 'mystery --again {id}'; pw restore --dry | grep -c '(mystery)')" 11
 rm -f "$LANES/s-grok" "$LANES/s-myst"
+
+RECOVERY_TEST=$(mktemp -d)
+ISOLATED="$ISOLATED $RECOVERY_TEST"
+recovery() { TMUX="$SOCK,0,0" XDG_STATE_HOME="$RECOVERY_TEST/state" CLAUDE_CONFIG_DIR="$RECOVERY_TEST/claude" CODEX_HOME="$RECOVERY_TEST/codex" HERMES_HOME="$RECOVERY_TEST/hermes" "$ROOT/bin/pitwall" "$@"; }
+pool="$RECOVERY_TEST/state/pitwall/lanes"
+mkdir -p "$pool" "$RECOVERY_TEST/claude/projects/profile" "$RECOVERY_TEST/codex/sessions/2026/01/01" "$RECOVERY_TEST/codex/archived_sessions" "$RECOVERY_TEST/hermes"
+missing=00000000-0000-7000-8000-000000000001
+present=00000000-0000-7000-8000-000000000002
+missing_codex=00000000-0000-7000-8000-000000000003
+present_codex=00000000-0000-7000-8000-000000000004
+: >"$RECOVERY_TEST/claude/projects/profile/$present.jsonl"
+: >"$RECOVERY_TEST/codex/archived_sessions/rollout-$present_codex.jsonl"
+printf 'claude\t%s\t/tmp\tfixture\t1\tmissing\t0\t1\t%s\n' "$missing" "$now" >"$pool/$missing"
+printf 'claude\t%s\t/tmp\tfixture\t2\tpresent\t0\t1\t%s\n' "$present" "$now" >"$pool/$present"
+printf 'codex\t%s\t/tmp\tfixture\t3\tmissing\t0\t1\t%s\n' "$missing_codex" "$now" >"$pool/$missing_codex"
+printf 'codex\t%s\t/tmp\tfixture\t4\tpresent\t0\t1\t%s\n' "$present_codex" "$now" >"$pool/$present_codex"
+printf 'grok\tmissing-folder\t%s\tfixture\t5\tmissing-folder\t0\t1\t%s\n' "$RECOVERY_TEST/deleted" "$now" >"$pool/missing-folder"
+eq "restore accepts available Claude and archived Codex sessions, and hides deleted sessions and folders" \
+  "$(recovery restore --list | cut -f2 | paste -sd ' ' -)" "$present $present_codex"
+superseded=00000000-0000-7000-8000-000000000005
+: >"$RECOVERY_TEST/claude/projects/profile/$superseded.jsonl"
+printf 'claude\t%s\t/tmp\tfixture\t1\tsuperseded\t0\t1\t%s\n' "$superseded" "$((now - 10))" >"$pool/$superseded"
+eq "a deleted latest session does not revive an older session from the same slot" \
+  "$(recovery restore --list | cut -f2 | paste -sd ' ' -)" "$present $present_codex"
+eq "a deleted Claude session cannot be restored by id" \
+  "$(recovery restore --one "$missing" 2>&1)" 'pitwall: this lane is no longer recoverable'
+eq "the rejected restore counts only an event identifier" \
+  "$(recovery features | awk '$1 == "restore-unavailable" { print $4 }')" 1
+
+checkpoint_pane=$($T new-window -dP -t s: -F '#{pane_id}' -n checkpoint-layout 'exec sleep 300')
+$T set -p -t "$checkpoint_pane" @pitwall_state idle \; set -p -t "$checkpoint_pane" @pitwall_session never-prune-live \; set -p -t "$checkpoint_pane" @pitwall_harness claude
+old=$((now - 31 * 86400))
+printf 'claude\tnever-prune-live\t/tmp\tfixture\t6\told-layout\t0\t1\t%s\n' "$old" >"$pool/never-prune-live"
+printf 'claude\told-recovery\t/tmp\tfixture\t7\told-recovery\t0\t1\t%s\n' "$old" >"$pool/old-recovery"
+$T set -g @pitwall-restore-retention-days 0
+recovery _restore-checkpoint
+eq "retention zero keeps an inactive record" "$([ -f "$pool/old-recovery" ] && echo kept)" kept
+$T set -g @pitwall-restore-retention-days 30
+recovery _restore-checkpoint
+eq "checkpoint updates the active lane and removes only the expired record" \
+  "$(cut -f6 "$pool/never-prune-live") $([ ! -e "$pool/old-recovery" ] && echo expired) $([ -f "$RECOVERY_TEST/claude/projects/profile/$present.jsonl" ] && echo transcript-kept)" \
+  'checkpoint-layout expired transcript-kept'
+eq "checkpoint reports autosave and expiry through local feature counts" \
+  "$(recovery features | awk '$1 == "restore-autosave" && $4 > 0 {s=1} $1 == "restore-expired" {p=$4} END { print s,p }')" '1 1'
+$T set -gu @pitwall-restore-retention-days
+$T kill-window -t "$checkpoint_pane"
 
 if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
 

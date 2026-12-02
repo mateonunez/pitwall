@@ -320,8 +320,17 @@ done
 tmux set-hook -g 'client-attached[74]' "run-shell -b \"'$DIR/bin/pitwall-tick'\""
 tmux run-shell -b "'$DIR/bin/pitwall-tick'"
 
-# After a crash, say how many lanes can come back (↺ N, prefix R). Refresh the usage limits in the background.
-tmux run-shell -b "tmux set -g @pitwall_restorable \"\$('$DIR/bin/pitwall' restore --count)\""
+# Checkpoint lane layout after a burst of changes and update the recovery badge.
+CHECKPOINT="if -F '#{?@pitwall_restore_pending,0,1}' { set -g @pitwall_restore_pending 1; run-shell -b -d 1 \"'$DIR/bin/pitwall' _restore-checkpoint\" }"
+for h in client-attached session-created session-renamed session-closed window-unlinked; do
+  tmux set-hook -g "${h}[81]" "$CHECKPOINT"
+done
+for h in window-layout-changed window-renamed; do
+  tmux set-hook -gw "${h}[81]" "$CHECKPOINT"
+done
+tmux if-shell -F '#{?@pitwall_restore_pending,0,1}' "$CHECKPOINT"
+
+# Refresh the usage limits in the background.
 [ "$(opt @pitwall-quota on)" = on ] && tmux run-shell -b "'$DIR/bin/pitwall' quota --refresh"
 # The plugins: their index (what listens to lane events, the views, the commands) and their status pieces.
 tmux run-shell -b "'$DIR/bin/pitwall' plugin _load"
