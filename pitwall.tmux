@@ -28,7 +28,9 @@ AGENT='#{@pitwall_agent_regex}'
 # spinner while it works; Claude prefixes a star glyph, ✳ at rest. Hermes runs as python, titled "hermes …".
 TITLE_ASKING='#{m/r:^(● )?[[] [!.] []] Action Required( |$),#{pane_title}}'
 TITLE_WORKING='#{m/r:^(● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷],#{pane_title}}'
-tmux set -g @pitwall-state-fmt "#{?#{@pitwall_state},#{@pitwall_state},#{?$TITLE_ASKING,asking,#{?$TITLE_WORKING,working,#{?#{m/r:$AGENT,#{pane_current_command}},#{?#{m/r:^[✶✻✽✢·*],#{pane_title}},working,idle},#{?$HERMES_TITLE,idle,}}}}}"
+# A resumed Codex thread can change before a hook identifies it. Its spinner still describes this pane.
+CODEX_TITLE_WORKING="#{&&:#{==:#{pane_current_command},codex},#{&&:$TITLE_WORKING,#{!=:#{@pitwall_state},asking}}}"
+tmux set -g @pitwall-state-fmt "#{?$CODEX_TITLE_WORKING,working,#{?#{@pitwall_state},#{@pitwall_state},#{?$TITLE_ASKING,asking,#{?$TITLE_WORKING,working,#{?#{m/r:$AGENT,#{pane_current_command}},#{?#{m/r:^[✶✻✽✢·*],#{pane_title}},working,idle},#{?$HERMES_TITLE,idle,}}}}}}"
 
 # Codex can finish a turn without Stop. Recover only after seeing a busy title for the same tracked turn.
 CODEX_WORKING='#{&&:#{==:#{pane_current_command},codex},#{&&:#{==:#{@pitwall_harness},codex},#{==:#{@pitwall_state},working}}}'
@@ -234,9 +236,14 @@ case $a in
     ;;
 esac
 
-# The unread mark: visiting a window turns its panes that finished while you were away from done into idle.
+# Visiting a window clears its unread panes immediately in classic mode, after a continuous visit in Automanaged.
 # A new routed workspace selects its first tab without a viewer; keep its unread mark until someone visits.
 CLEAR="if -F '#{&&:#{m:*done*,#{P:#{@pitwall_state} }},#{?#{||:#{@pitwall_managed_workspace},#{@pitwall_managed_bucket}},#{session_attached},1}}' \"run-shell -b \\\"'$DIR/bin/pitwall' seen '#{window_id}'\\\"\""
+ACK="if -F '$REVIEW_VISIBLE' {
+  set -wF @pitwall_review_visit '$REVIEW_NEXT'
+  if -F '#{m:*done*,#{P:#{E:@pitwall-state-fmt} }}' { run-shell -b \"'$DIR/bin/pitwall' _review '#{window_id}' '$REVIEW_VISIT'\" }
+}"
+CLEAR="if -F '$AUTO_ON' { $ACK } { $CLEAR }"
 tmux set-hook -g 'session-window-changed[73]' "$CLEAR"
 tmux set-hook -g 'client-session-changed[73]' "$CLEAR"
 tmux set-hook -g 'client-attached[73]' "$CLEAR"
@@ -250,7 +257,13 @@ done
 ROUTE_TAB="run-shell -b \"'$DIR/bin/pitwall' _route '#{window_id}'\""
 tmux set-hook -g 'after-new-window[80]' "if -F '$ROUTE_NEEDED' { $ROUTE_TAB }"
 tmux set-hook -g 'window-layout-changed[80]' "if -F '$ROUTE_NEEDED' { $ROUTE_TAB }"
-tmux set-hook -gw 'pane-title-changed[80]' "if -F '#{?@pitwall_session,0,$ROUTE_NEEDED}' { $ROUTE_TAB }"
+tmux set-hook -gw 'pane-title-changed[80]' "
+  if -F '#{&&:#{||:#{==:#{pane_current_command},codex},#{?@pitwall_session,0,1}},$ROUTE_NEEDED}' { $ROUTE_TAB }
+  if -F '#{&&:$REVIEW_VISIBLE,#{&&:#{==:#{pane_current_command},codex},#{==:#{@pitwall_state},done}}}' {
+    if -F '$TITLE_WORKING' { set -pF @pitwall_review_generation '#{e|+|:$REVIEW_GENERATION,1}' } {
+      run-shell -b \"'$DIR/bin/pitwall' _review '#{window_id}' '$REVIEW_VISIT'\"
+    }
+  }"
 tmux if-shell -F '#{==:#{@pitwall_automanaged},on}' "run-shell -b \"'$DIR/bin/pitwall' _route\""
 
 # With renumber-windows on, a window moving out of a session closes its gap too, not only one that closes

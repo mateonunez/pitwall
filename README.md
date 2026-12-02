@@ -107,7 +107,7 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
 
 - **A status line that says who needs you.**
   - `◆` amber: the agent is asking you something. It turns red after ten minutes.
-  - `✓` green: it finished while you were elsewhere, and stays until you visit.
+  - `✓` green: it finished and its result is unread.
   - A spinner while it works, including subagents left running in the background.
   - `○` when it rests, and `✗` when it has gone.
 
@@ -135,7 +135,9 @@ Open **Settings** from Lanes with Tab or type `settings`. Choose a category or t
 
 ### Feature Preview · Automanaged
 
-Turn on **Automanaged** in Settings to sort agent tabs, including ones opened later. Pitwall creates **needs-you**, **working**, **monitoring**, **review**, **draft** and **idle**. Each managed workspace appears in the tab strip, workspace list, and workspace cycling while it has a tab. Quiet tabs move through Review and reach Idle after 15 minutes without activity. Change **Idle timeout (seconds)** in Feature Preview. Enter 0 to move quiet tabs immediately.
+Turn on **Automanaged** in Settings to sort agent tabs, including ones opened later. Pitwall creates **needs-you**, **working**, **monitoring**, **review**, **draft** and **idle**. Each managed workspace appears in the tab strip, workspace list, and workspace cycling while it has a tab. Quiet tabs move through Review and reach Idle after a 15-minute grace period. Terminal redraws leave that deadline in place. Change **Idle timeout (seconds)** in Feature Preview. Enter 0 to move quiet tabs immediately.
+
+An unread result stays unread until its tab has been selected in an attached tmux client for 30 continuous seconds after completion. For tabs linked to several workspaces, use manual acknowledgement. Switching away resets the timer. **Review acknowledgement (seconds)** sets the interval. Use `k` in Inbox to acknowledge immediately, or set the interval to 0 for manual acknowledgement only. Acknowledged quiet tabs move to Idle when you leave them.
 
 A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. Unread results stay in Inbox even if a higher-priority signal places the tab elsewhere. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
 
@@ -299,6 +301,7 @@ Set these in your tmux config before the plugin line. Preferences saved in Setti
 | `@pitwall-codexbar` | the CLI inside CodexBar.app | Path to `CodexBarCLI` |
 | `@pitwall-urgent-after` | `600` | Seconds of asking before a lane turns red; `0` turns it off |
 | `@pitwall-idle-after` | `900` | Seconds of inactivity before a quiet tab moves to Idle in Automanaged |
+| `@pitwall-review-after` | `30` | Continuous seconds on a tab to mark its results as read in Automanaged. `0` means manual acknowledgement |
 | `@pitwall-color-draft` | `#1e3a5f` | Accent of the Draft workspace and dashboard section |
 | `@pitwall-color-working` | `#1c4d42` | Working workspace accent |
 | `@pitwall-color-needs-you` | `#684217` | Needs you workspace accent |

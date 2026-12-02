@@ -868,6 +868,7 @@ cmd_install() {
     file=${target#*:}
     events=$EVENTS
     if [ "$harness" = claude ]; then
+      events="$events SubagentStop"
       claude_version=$(claude --version 2>/dev/null) || claude_version=''
       claude_version=${claude_version%% *}
       case $claude_version in
@@ -1338,6 +1339,8 @@ case ${1:-} in
   settings) shift; cmd_settings "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   _route) shift; cmd_route "$@" ;;
+  _review) review_start "${2:-}" "${3:-}" ;;
+  _review-ack) shift; review_ack "$@" ;;
   _cycle) shift; cycle_workspace "$@" ;;
   _label) shift; cmd_label "$@" ;;
   quota) shift; cmd_quota "${1:-}" ;;
