@@ -76,7 +76,7 @@ REVIEW_VISIT='#{?#{@pitwall_review_visit},#{@pitwall_review_visit},0}'
 REVIEW_NEXT="#{e|+|:$REVIEW_VISIT,1}"
 REVIEW_GENERATION='#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}'
 REVIEW_RESULT="#{pane_pid}:#{?#{@pitwall_session},#{@pitwall_session},-}:#{?#{@pitwall_since},#{@pitwall_since},0}:$REVIEW_GENERATION"
-REVIEW_SECONDS='#{?#{==:#{@pitwall-review-after},},30,#{@pitwall-review-after}}'
+REVIEW_SECONDS='#{?#{==:#{@pitwall-review-after},},10,#{@pitwall-review-after}}'
 REVIEW_UNREAD='#{==:#{E:@pitwall-state-fmt},done}'
 REVIEWED='#{m:*x*,#{P:#{?#{@pitwall_reviewed},x,}}}'
 ROUTE_READY="#{?#{window_id},#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_LANES,#{?#{||:#{window_linked},$ROUTE_ATTACHED},0,1}}},0}"

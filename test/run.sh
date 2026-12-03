@@ -1587,7 +1587,7 @@ until_screen '▌.*quiet-fixture-18'
 until_screen 'more below · type to filter' absent
 
 # Drive the acknowledgement through an attached tmux client.
-eq "review acknowledgement defaults to 30 seconds" "$(preview_cli settings review-after)" 30
+eq "review acknowledgement defaults to 10 seconds" "$(preview_cli settings review-after)" 10
 preview_cli settings review-after 3
 rest=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-rest 'exec sleep 300')
 result=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-result 'exec sleep 300')
