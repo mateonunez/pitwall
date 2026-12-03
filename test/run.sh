@@ -97,6 +97,8 @@ TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" _expire-monitor "$REC" recover-old "$((old_
 eq "an old monitor timer leaves a newer snapshot alone" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 2
 TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" _expire-monitor "$REC" recover-old "$old_deadline"
 eq "native monitors expire without clearing a live shell wait" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 1
+eq "a partial timeout does not count as leaving Monitoring" "$(TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" features |
+  awk '$1 == "monitor-expired" {expired=$4} $1 == "monitor-exit-expired" {exited=$4} END { print expired,exited }')" '1 0'
 recover Stop '{"session_id":"recover-old","background_tasks":[{"id":"native-a","type":"monitor","status":"running"},{"id":"shell-a","type":"shell","status":"running","description":"Wait for a job","command":"./job.sh"}]}'
 eq "the same expired native monitor cannot be revived by a stale snapshot" "$($T display -p -t "$REC" '#{@pitwall_monitors}')" 1
 recover Stop '{"session_id":"recover-old","background_tasks":[]}'
@@ -308,6 +310,7 @@ sleep 0.5
 eq "restore rebuilds the window with both agents" "$($T display -p -t '=work:2' '#{window_name} #{window_panes}')" "api 2"
 eq "each pane resumes its own session" "$($T list-panes -t '=work:2' -F '#{@pitwall_session}' | sort | tr '\n' ' ')" "s-api s-api2 "
 PA=$($T list-panes -t '=work:2' -F '#{pane_id} #{@pitwall_session}' | awk '$2 == "s-api" { print $1 }')
+PB=$($T list-panes -t '=work:2' -F '#{pane_id} #{@pitwall_session}' | awk '$2 == "s-api2" { print $1 }')
 # The resume command reaches its own pane (typed into a fresh shell, so the line itself is the evidence).
 ran() { $T capture-pane -p -J -t "$PA" | grep -qE 'echo resumed s-api[[:space:]]*$' && echo yes || echo no; }
 i=0; while [ "$(ran)" != yes ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
@@ -315,7 +318,24 @@ eq "the resume command reached its pane" "$(ran)" yes
 [ "$(ran)" = yes ] || { echo "      pane $PA shows:"; $T capture-pane -p -J -t "$PA" | sed 's/^/      | /'; }
 eq "a lane closed on purpose stays closed" "$($T list-windows -t '=work' -F '#{window_index}' | grep -c '^3$')" 0
 eq "restoring twice opens nothing new" "$(pw restore --count)" 0
-eq "saved tells running from closed" "$(pw saved | awk '{ print $1 }' | sort | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')" "closed=1 running=2 "
+eq "dispatch reserves the lanes without rewriting the recovery record" \
+  "$(pw saved | awk '$1 == "starting" { n++ } END { print n+0 }') $(cut -f8 "$LANES/s-api") $(cut -f8 "$LANES/s-api2")" '2 1 1'
+hook "$PA" SessionStart '{"session_id":"s-api","cwd":"/tmp"}' claude
+eq "a matching SessionStart promotes only that lane and updates its record" \
+  "$($T display -p -t "$PA" '#{?#{@pitwall_resume_pending},pending,ready}') $(cut -f8 "$LANES/s-api") $(cut -f8 "$LANES/s-api2")" "ready $server 1"
+$T set -p -t "$PB" @pitwall_resume_pending "codex:$now"
+pw _restore-timeout "$PB" s-api2 "codex:$now"
+pw _restore-timeout "$PB" s-api2 "codex:$now"
+eq "timeout leaves the unconfirmed shell open and makes the old record retryable" \
+  "$($T display -p -t "$PB" '#{?#{@pitwall_session},reserved,free}') $(pw restore --count) $(cut -f8 "$LANES/s-api2")" 'free 1 1'
+eq "a repeated timeout counts only once" "$(pw features | awk '$1 == "restore-unconfirmed" { print $4 }')" 1
+eq "saved distinguishes running, retryable and deliberately closed lanes" \
+  "$(pw saved | awk '{ print $1 }' | sort | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')" "closed=1 restorable=1 running=1 "
+i=0
+while [ "$(pw features | awk '$1 == "restore-confirmed" {print $4}')" = 0 ] && [ "$i" -lt 20 ]; do
+  sleep .1; i=$((i + 1))
+done
+eq "only the restore with a matching pending SessionStart is confirmed" "$(pw features | awk '$1 == "restore-confirmed" { print $4 }')" 1
 eq "single restore cannot reopen a lane closed on this server" "$(pw restore --one s-web 2>&1)" "pitwall: this lane is no longer recoverable"
 printf 'grok\ts-grok\t/tmp\tgone\t1\tg\t1\t1\t%s\n' "$now" >"$LANES/s-grok"
 printf 'mystery\ts-myst\t/tmp\tgone\t1\tg\t2\t1\t%s\n' "$now" >"$LANES/s-myst"
@@ -374,20 +394,23 @@ if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
 # Feature use is independent of lanes and reports both time windows and unobserved features.
 FEATURE_TEST=$(mktemp -d); ISOLATED="$ISOLATED $FEATURE_TEST"
 feature_test() { XDG_STATE_HOME="$FEATURE_TEST" "$ROOT/bin/pitwall" "$@"; }
-eq "a fresh feature report includes unused actions" "$(feature_test features | awk '$1 == "inbox" { print $2, $3, $4 }')" "0 0 0"
+eq "a fresh feature report includes unused actions" "$(feature_test features | awk '$1 == "usage" { print $2, $3, $4 }')" "0 0 0"
 (
   XDG_STATE_HOME=$FEATURE_TEST
   . "$ROOT/lib/pitwall-features.sh"
-  feature_use inbox
+  feature_use usage
   today=$(($(date -u +%s) / 86400))
-  for age in 6 7 29 30; do printf 'inbox\n' >"$FEATURE_DIR/$((today - age)).log"; done
-  PITWALL_FEATURE_USAGE=off feature_use inbox
+  for age in 6 7 29 30; do printf 'usage\n' >"$FEATURE_DIR/$((today - age)).log"; done
+  PITWALL_FEATURE_USAGE=off feature_use usage
+  feature_use inbox
   feature_use 'unexpected private text'
 )
 eq "feature time windows use UTC calendar days and opt-out stops new events" \
-  "$(feature_test features | awk '$1 == "inbox" { print $2, $3, $4 }')" "2 4 5"
+  "$(feature_test features | awk '$1 == "usage" { print $2, $3, $4 }')" "2 4 5"
 eq "feature logs only store the known action IDs" \
-  "$(sort -u "$FEATURE_TEST/pitwall/features/"*.log)" inbox
+  "$(sort -u "$FEATURE_TEST/pitwall/features/"*.log)" usage
+printf '%s\n' inbox >>"$FEATURE_TEST/pitwall/features/$(($(date -u +%s) / 86400)).log"
+eq "the report still reads historical Inbox use" "$(feature_test features | awk '$1 == "inbox" { print $2, $3, $4 }')" "1 1 1"
 printf '%s\n' 'not a feature' >>"$FEATURE_TEST/pitwall/features/$(($(date -u +%s) / 86400)).log"
 eq "the report ignores malformed feature records" "$(feature_test features | grep -c 'not a feature')" 0
 
@@ -797,17 +820,26 @@ eq "with the search empty, who waits for you comes first" "$(screen | grep -A1 '
 eq "the Lanes footer keeps Git and editor shortcuts in the actions menu" "$(screen | tail -1 | grep -c 'diff nvim git pr')" 0
 $B resize-window -t ui: -x 76 -y 25
 until_screen '^─\{76\}$'
-until_screen 'ctrl-z  inbox'
 until_screen 'shift-tab  previous'
-eq "a narrow footer shows Inbox before secondary shortcuts" \
-  "$(screen | tail -4 | awk '/ctrl-z  inbox/ { primary=NR } /shift-tab  previous/ { previous=NR } END { print (primary && previous && primary < previous) }')" 1
+eq "the narrow Lanes footer keeps the actions shortcut and frees ctrl-z" \
+  "$(screen | tail -4 | grep -c '→  actions') $(screen | tail -4 | grep -c 'ctrl-z')" '1 0'
+keys -l '?'
+until_screen 'Tab states · Esc back'
+keys NPage
+until_screen 'esc ←.*back'
+keys Tab
+until_screen 'Tab keys · Esc back'
+eq "the state legend explains all states in a narrow terminal" \
+  "$(screen | grep -cE '^  .  (Needs you|Working|Monitoring|Review|Draft|Idle|Failed|Gone) +[A-Z]')" 8
+esc
+until_screen 'WAITING FOR YOU'
 $B resize-window -t ui: -x 150 -y 45
 keys Right
 until_screen 'Open the worktree.s diff in lumen'
 until_screen 'Open the folder in nvim'
 until_screen 'Open the branch.s PR'
 esc
-# Inbox isolates actionable lanes. A newer question sorts below the one that has waited longer.
+# Questions and unread results are reachable directly from Lanes.
 lane oss:delta asking; lane lab:beta done
 $B set -p -t lab:alpha @pitwall_since "$((now - 1200))" \; set -p -t oss:delta @pitwall_since "$((now - 600))" \; set -p -t lab:beta @pitwall_since "$((now - 1800))"
 $B set -p -t lab:alpha @pitwall_question 'Approve the fixture?'
@@ -815,30 +847,46 @@ archive="$XDG_STATE_HOME/pitwall/handoffs"
 mkdir -p "$archive"
 printf 'Saved before the update\n' >"$archive/a1000000000000000000000000000000.md"
 $B set -p -t lab:gamma @pitwall_handoff a1000000000000000000000000000000 \; set -pF -t lab:gamma @pitwall_handoff_recipient '#{pane_pid}:#{@pitwall_session}'
-keys -l INBOX; keys Enter
-until_screen 'Inbox · filter lanes'
-until_screen '◆ delta' && until_screen '✓ beta'
-eq "Inbox sorts questions by wait and keeps only actionable lanes" "$(screen | awk '/◆ (alpha|delta) |✓ beta / { sub(/^.*[◆✓] /, ""); print $1 }' | tr '\n' ' ') $(lanes_shown)" "alpha delta beta  3"
+keys C-z
+until_screen 'lanes · workspaces'
+until_screen 'F1 Needs you (2) · F2 Unread (1)'
+keys -l legend
+until_screen 'Open state legend' && keys Enter
+until_screen 'A background watcher is running.'
+esc
+until_screen '❯ legend▏'
+esc
+keys -l inbox
+until_screen 'New workspace «inbox»'
+eq "search no longer offers the Inbox command" "$(screen | grep -c 'Open Inbox')" 0
+keys F1
+until_screen '❯ inbox▏'
+esc
+keys F1
+until_screen '❯ state:asking▏' && until_screen '◆ delta' && eq "F1 finds requests across workspaces" "$(lanes_shown)" 2
 until_screen 'Approve the fixture?'
-eq "the Inbox ignores an old queued handoff and preserves its note" \
+eq "Lanes ignores an old queued handoff and preserves its note" \
   "$(screen | grep -cE '^[^│]*(HANDOFFS|lab/gamma)[^│]*│') $(cat "$archive/a1000000000000000000000000000000.md")" "0 Saved before the update"
-keys -l beta; keys Right
+esc
+# The CSI form is used by some terminals, while tmux's named F2 sends SS3.
+keys -H 1b 5b 31 32 7e
+until_screen '❯ state:done▏' && until_screen '✓ beta' && eq "F2 finds unread results" "$(lanes_shown)" 1
+keys Right
 until_screen 'Mark as read'
 $B set -p -t lab:beta @pitwall_since "$now"
 keys k
 until_screen 'the lane changed'
-eq "the Inbox leaves a newer completion unread" "$($B display -p -t lab:beta '#{@pitwall_state}')" done
+eq "Mark as read leaves a newer completion unread" "$($B display -p -t lab:beta '#{@pitwall_state}')" done
 keys -l beta; keys Right
 until_screen 'Mark as read' && keys k
 until_screen 'beta marked as read'
 eq "Mark as read affects only the selected completion" "$($B display -p -t lab:beta '#{@pitwall_state}') $($B display -p -t lab:alpha '#{@pitwall_state}') $($B display -p -t oss:delta '#{@pitwall_state}')" "idle asking asking"
+until_screen 'F1 Needs you (2)' && until_screen 'F2 Unread' absent
+keys F2
+until_screen '❯ ▏'
+eq "only available filters count as used" "$(pw features | awk '$1 == "filter-needs-you" {a=$4} $1 == "filter-unread" {d=$4} END { print a,d }')" '1 1'
 lane oss:delta idle
 $B set -pu -t lab:alpha @pitwall_question
-esc
-until_screen 'WAITING FOR YOU'
-keys C-z
-until_screen 'Inbox · filter lanes'
-esc
 until_screen 'WAITING FOR YOU'
 keys -l beta; keys Right
 until_screen 'Add to favorites' && keys -l '*'
@@ -1061,7 +1109,7 @@ esc
 until_screen '▌.*rescue/alpha'
 until_screen 'rescue/beta' absent
 keys Enter; keys y
-until_screen 'lane restored'
+until_screen 'resume requested'
 eq "only the highlighted saved lane starts" "$($B list-panes -s -t '=rescue' -F '#{@pitwall_session}' | awk 'NF') $($B show -gqv @pitwall_restorable)" "s-saved-a 1"
 eq "restoring one lane leaves the existing pane alone" "$($B display -p -t "$EXISTING" '#{@pitwall_session}' | awk 'NF') $($B list-panes -t '=rescue:alpha' | wc -l | tr -d ' ')" " 2"
 until_screen 'No recoverable lane matches'
@@ -1532,6 +1580,27 @@ eq "the moved watcher window has a single workspace link" \
 preview_cli settings color-monitoring '#183e57'
 eq "Monitoring uses its own pill colour and omits redundant tab text" \
   "$($B display -p -t "$ACTIVE" '#{E:@pitwall-tabs-fmt}' | grep -c 'bg=#183e57]monitoring.*◉1') $($B display -p -t "$ACTIVE" '#{E:@pitwall-glyph-plain}' | grep -c Monitoring)" '1 0'
+activity_log="$XDG_STATE_HOME/monitor-events.jsonl"
+$B set -p -t "$PASSIVE" @pitwall_transcript "$activity_log"
+activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[{"id":"native-1","type":"monitor","status":"running"},{"id":"shell-1","type":"shell","status":"running","description":"Wait for a job","command":"./watch.sh"}]}'
+cat >"$activity_log" <<'EOF'
+{"type":"queue-operation","operation":"enqueue","sessionId":"wrong-session","content":"<task-notification>\n<task-id>shell-1</task-id>\n<status>killed</status>\n</task-notification>"}
+{"type":"queue-operation","operation":"enqueue","sessionId":"activity-watcher","content":"<task-notification>\n<task-id>native-1</task-id>\n<event>progress</event>\n<summary>Text with <status>completed</status></summary>\n</task-notification>"}
+{"type":"user","sessionId":"activity-watcher","content":"<task-notification>\n<task-id>native-1</task-id>\n<status>completed</status>\n</task-notification>"}
+EOF
+preview_cli _route "$active_window"
+eq "monitor reconciliation ignores progress, user text and other sessions" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_monitors}')" 'monitoring 2'
+printf '%s\n' '{"type":"queue-operation","operation":"enqueue","sessionId":"activity-watcher","content":"<task-notification>\n<task-id>shell-1</task-id>\n<status>killed</status>\n</task-notification>"}' >>"$activity_log"
+preview_cli _route "$active_window"
+eq "a terminal shell notification removes only its task without another Stop" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_monitors} #{@pitwall_shell_monitors}')" 'monitoring 1 0'
+printf '%s\n' '{"type":"queue-operation","operation":"enqueue","sessionId":"activity-watcher","content":"<task-notification>\n<task-id>native-1</task-id>\n<status>completed</status>\n</task-notification>"}' >>"$activity_log"
+preview_cli _route "$active_window"
+eq "the last terminal notification releases Monitoring and keeps the result unread" \
+  "$($B display -p -t "$PASSIVE" '#{session_name} #{@pitwall_monitors} #{@pitwall_state}')" 'review 0 done'
+eq "only the final task notification counts as an exit from Monitoring" \
+  "$(preview_cli features | awk '$1 == "monitor-finished" { finished=$4 } $1 == "monitor-exit-finished" { exited=$4 } END { print finished,exited }')" '2 1'
 activity_hook "$PASSIVE" Stop '{"session_id":"activity-watcher","background_tasks":[]}'
 i=0
 while [ "$($B display -p -t "$PASSIVE" '#{session_name}')" != review ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
@@ -1591,7 +1660,7 @@ eq "review acknowledgement defaults to 10 seconds" "$(preview_cli settings revie
 preview_cli settings review-after 3
 rest=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-rest 'exec sleep 300')
 result=$($B new-window -dP -t '=review:' -F '#{pane_id}' -n ack-result 'exec sleep 300')
-$B set -p -t "$result" @pitwall_state done \; set -p -t "$result" @pitwall_session ack-session \; set -p -t "$result" @pitwall_since "$now"
+$B set -p -t "$result" @pitwall_state done \; set -p -t "$result" @pitwall_session ack-session \; set -p -t "$result" @pitwall_since "$(($(date +%s) - 60))"
 $B select-window -t "$rest"
 $WATCH -f /dev/null new-session -d -x 100 -y 25 "unset TMUX; TERM=xterm-256color exec $B attach -t review"
 i=0
@@ -1609,6 +1678,12 @@ eq "the abandoned visit cannot acknowledge the new visit" "$(result_state)" 'don
 i=0
 while [ "$(result_state)" != 'idle 1' ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "a continuous visit acknowledges the completion" "$(result_state)" 'idle 1'
+i=0
+while [ "$(preview_cli features | awk '$1 == "review-ack-delay-31-to-120s" {print $4}')" = 0 ] && [ "$i" -lt 20 ]; do
+  sleep .1; i=$((i + 1))
+done
+eq "Review telemetry counts a configured visit and the elapsed time since completion" \
+  "$(preview_cli features | awk '$1 == "review-ack-setting-other" { setting=$4 } $1 == "review-ack-delay-31-to-120s" { delay=$4 } END { print setting,delay }')" '1 1'
 
 
 # Replay the first result's timer with two completions sharing the same wall-clock second.
