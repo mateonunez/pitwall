@@ -711,9 +711,11 @@ server_pid() { tmux display -p '#{pid}' 2>/dev/null || echo none; }
 cmd_saved() {
   server=$(server_pid)
   running=$(restore_active)
+  starting=$(tmux list-panes -a -f '#{@pitwall_resume_pending}' -F '#{@pitwall_session}' 2>/dev/null || true)
   now=$(date +%s)
   records status | while IFS="$TAB" read -r harness sid cwd sname widx wname pidx rserver updated availability; do
-    if printf '%s\n' "$running" | grep -qx "$sid"; then status=running
+    if printf '%s\n' "$starting" | grep -Fxq "$sid"; then status=starting
+    elif printf '%s\n' "$running" | grep -Fxq "$sid"; then status=running
     elif [ "$availability" = unavailable ]; then status=unavailable
     elif [ "$rserver" = "$server" ]; then status=closed
     else status=restorable; fi
@@ -797,8 +799,9 @@ cmd_restore() (
     elif [ "$mode" = --one ] && [ "$(tmux display -p -t "=$sname:$widx" '#{window_name}')" != "$wname" ]; then
       pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:" -n "$wname" -c "$cwd")
     else
-      first=$(tmux display -p -t "=$sname:$widx.0" '#{pane_id} #{pane_current_command}' 2>/dev/null ||
-        tmux list-panes -t "=$sname:$widx" -F '#{pane_id} #{pane_current_command}' | head -1)
+      shell_candidate='#{pane_id} #{?#{@pitwall_resume_pending},reserved,#{pane_current_command}}'
+      first=$(tmux display -p -t "=$sname:$widx.0" "$shell_candidate" 2>/dev/null ||
+        tmux list-panes -t "=$sname:$widx" -F "$shell_candidate" | head -1)
       case " $used " in *" $sname:$widx "*) first='' ;; esac
       if [ "$mode" != --one ] && [ -n "$first" ] && is_shell "${first#* }"; then pane=${first%% *}
       else
@@ -808,9 +811,18 @@ cmd_restore() (
     fi
     [ -n "$pane" ] || continue
     used="$used $sname:$widx"
-    tmux set -p -t "$pane" @pitwall_session "$sid" \; send-keys -t "$pane" "cd '$(printf '%s' "$cwd" | sed "s/'/'\\\\''/g")' && $cmd" Enter || continue
+    set -- set -p -t "$pane" @pitwall_session "$sid"
+    case $harness in
+      claude | codex | hermes)
+        # Reserve the ID for hook routing while keeping the original recovery record retryable.
+        deadline=$(($(date +%s) + 45))
+        set -- "$@" \; set -p -t "$pane" @pitwall_resume_pending "$harness:$deadline" \
+          \; run-shell -b -d 45 "'$DIR/bin/pitwall' _restore-timeout '$pane' '$sid' '$harness:$deadline'" ;;
+    esac
+    tmux "$@" \; send-keys -l -t "$pane" -- "cd '$(printf '%s' "$cwd" | sed "s/'/'\\\\''/g")' && $cmd" \; send-keys -t "$pane" Enter || continue
     restored=$((restored + 1))
-    # The record now points at this server, so restoring again does not open it twice.
+    # Harnesses without a SessionStart hook keep the existing dispatch-only behavior.
+    case $harness in claude | codex | hermes) continue ;; esac
     f="$STATE/lanes/$sid"
     if [ -f "$f" ]; then
       awk -F '\t' -v OFS='\t' -v s="$(server_pid)" -v at="$(date +%s)" '{ $8 = s; $9 = at; print }' "$f" >"$f.tmp.$$" &&
@@ -826,9 +838,27 @@ EOF
   else
     feature_use restore-failed
   fi
-  left=$(restore_plan '' | awk 'END { print NR }')
-  tmux set -g @pitwall_restorable "$left" 2>/dev/null
+  restore_badge
   if [ "$mode" = --one ]; then [ "$restored" -eq 1 ]; else echo "attach with: tmux attach"; fi
+)
+
+restore_badge() {
+  tmux set -g @pitwall_restorable "$(restore_plan '' | awk 'END { print NR }')" 2>/dev/null
+}
+
+cmd_restore_timeout() (
+  pane=$1 sid=$2 pending=$3 deadline=${3##*:}
+  case $pane:$sid:$pending in *[!%A-Za-z0-9:_.-]*) return 0 ;; esac
+  case $pane in %*) ;; *) return 0 ;; esac
+  case $deadline in '' | *[!0-9]*) return 0 ;; esac
+  [ "$deadline" -le "$(date +%s)" ] 2>/dev/null || return 0
+  shell='#{m/r:^(-?(sh|bash|dash|zsh|fish|ksh|csh|tcsh)|login)$,#{pane_current_command}}'
+  guard="#{&&:#{==:#{@pitwall_resume_pending},$pending},#{==:#{@pitwall_session},$sid}}"
+  applied=$(tmux if-shell -F -t "$pane" "$guard" \
+    "set -pu -t '$pane' @pitwall_resume_pending; if-shell -F -t '$pane' '$shell' { set -pu -t '$pane' @pitwall_session }; display-message -p yes" 2>/dev/null) || return 0
+  [ "$applied" = yes ] || return 0
+  feature_use restore-unconfirmed
+  restore_badge
 )
 
 cmd_restore_checkpoint() (
@@ -841,15 +871,14 @@ cmd_restore_checkpoint() (
   fi
   now=$(date +%s)
   rows="#{@pitwall_harness}$TAB#{@pitwall_session}$TAB#{pane_current_path}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{window_name}$TAB#{pane_index}$TAB#{pid}$TAB$now$TAB#{?#{@pitwall_transcript},#{@pitwall_transcript},-}"
-  eligible="#{&&:$ROUTE_AGENT,#{&&:#{@pitwall_harness},#{&&:#{@pitwall_session},#{?pane_dead,0,#{!=:#{E:@pitwall-state-fmt},gone}}}}}"
+  eligible="#{&&:$ROUTE_AGENT,#{&&:#{?#{@pitwall_resume_pending},0,1},#{&&:#{@pitwall_harness},#{&&:#{@pitwall_session},#{?pane_dead,0,#{!=:#{E:@pitwall-state-fmt},gone}}}}}}"
   counts=$(tmux list-panes -a -f "$eligible" -F "$rows" | restore_data checkpoint "$(tmux show -gqv @pitwall-restore-autosave)") || return 0
   read -r saved pruned <<EOF
 $counts
 EOF
   [ "$saved" -eq 0 ] || PITWALL_FEATURE_COUNT=$saved feature_use restore-autosave
   [ "$pruned" -eq 0 ] || PITWALL_FEATURE_COUNT=$pruned feature_use restore-expired
-  left=$(restore_plan '' | awk 'END { print NR }')
-  tmux set -g @pitwall_restorable "$left"
+  restore_badge
 )
 
 cmd_expire_monitor() (
@@ -858,11 +887,13 @@ cmd_expire_monitor() (
   case $pane in %*) ;; *) return 0 ;; esac
   case $deadline in '' | *[!0-9]*) return 0 ;; esac
   [ "$deadline" -le "$(date +%s)" ] || return 0
-  win=$(tmux if-shell -F -t "$pane" "#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:#{@pitwall_monitor_until},$deadline},#{!=:#{@pitwall_monitors},#{@pitwall_shell_monitors}}}}" \
-    "set -pF -t '$pane' @pitwall_monitors '#{@pitwall_shell_monitors}'; display-message -p -t '$pane' '#{window_id}'" 2>/dev/null) || return 0
-  [ -n "$win" ] || return 0
+  shell_count='#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}'
+  result=$(tmux if-shell -F -t "$pane" "#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:#{@pitwall_monitor_until},$deadline},#{&&:#{@pitwall_monitors},#{!=:#{@pitwall_monitors},$shell_count}}}}" \
+    "set -pF -t '$pane' @pitwall_monitors '$shell_count'; display-message -p -t '$pane' '#{window_id} $shell_count'" 2>/dev/null) || return 0
+  [ -n "$result" ] || return 0
   feature_use monitor-expired
-  cmd_route "$win"
+  [ "${result##* }" != 0 ] || feature_use monitor-exit-expired
+  cmd_route "${result%% *}"
 )
 
 cmd_forget() {
@@ -1397,6 +1428,7 @@ case ${1:-} in
   saved) cmd_saved ;;
   restore) shift; cmd_restore "$@" ;;
   _restore-checkpoint) shift; cmd_restore_checkpoint "$@" ;;
+  _restore-timeout) shift; cmd_restore_timeout "$@" ;;
   _expire-monitor) shift; cmd_expire_monitor "$@" ;;
   _feature) shift; feature_use "$@" ;;
   forget) shift; cmd_forget "${1:-}" ;;
@@ -1425,18 +1457,18 @@ In tmux (prefix, then)       also listed by tmux's own help, prefix ?
   $(printf '%-6s' "$(k next | grep . || echo a)") next lane that needs you; again to cycle
   $(printf '%-6s' "$(k restore | grep . || echo R)") restore the lanes a dead tmux took with it
 
-In the dashboard             ? (with the search empty) shows these there too
+In the dashboard             ? opens help and Tab opens the state legend
   type             find lanes, workspaces, actions and commands; «rename ait» puts that action first
                    //text searches the lanes' output
   ctrl-n ctrl-e    down, up (the arrows too)
-  ctrl-z           Inbox from Lanes; k marks a completion as read (search empty)
+  F1 F2            filter requests or unread results in Lanes (search empty)
   ⏎                go to the lane · switch to the workspace · a plugin row's first action · run the action
   1 2 3            answer the lane under the cursor when it asks (search empty)
   space            read the lane's whole output (search empty)
   ctrl + key       an action at once, even mid-search: ctrl-d diff · ctrl-o nvim · ctrl-g lazygit · ctrl-p PR
                    ctrl-s write · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close
   →                every action on what is under the cursor, one key each (D branch diff · M move and go · a new lane
-                   · i interrupt · R restart, and the ones above)
+                   · i interrupt · R restart · k mark a completion as read, and the ones above)
   tab shift-tab    next and previous tab (Lanes, Settings, Plugins)
   ctrl-f           lanes by workspace, or by state; remembered
   up · ctrl-u      the workspace recipes: ⏎ brings one up

@@ -114,7 +114,6 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
   I slip these into the format your theme already has, so your theme stays yours.
 - **The dashboard** (`prefix Space`), one place for everything. Start typing to find a lane, a workspace or an action. A lane that asks can be answered right there with `1` `2` `3`, without leaving the dashboard. The actions you use most are one `ctrl` key away, even while you search: `ctrl-d` the worktree's diff in lumen, `ctrl-o` nvim in its folder, `ctrl-g` lazygit, `ctrl-p` its PR, `ctrl-s` write to the agent, `ctrl-w` move it to a workspace (and `undo` puts it back). `→` lists them all, with reading its whole output, interrupting or restarting the agent, and more. It opens on the lane you were in. Favorites lead the list, followed by lanes waiting for you. An asking lane shows its question on its row (`Allow pnpm release --tag v0.2.0?  1 Yes · 2 Yes, always · 3 No`), the others what their agent is on. Select a few lanes (`ctrl-v`, or type `select idle`) and `ctrl-x` closes them all, `ctrl-w` moves them, `ctrl-s` writes the same message to each.
 - **The jump** (`prefix a`) takes you to the next lane that is asking or done.
-- **Inbox** (`ctrl-z` from Lanes, or search `inbox`) collects questions and unread completions across workspaces, oldest first within each group. Press Enter to visit a lane, `1` `2` `3` to answer an asking lane, or `k` to mark a completion as read from the unfiltered Inbox.
 - **Several agents in one window.** Each pane is its own lane (`ait.1`, `ait.2`), and the window shows the most urgent one.
 - **Names that mean something.** A window running Claude Code would show up as `2.1.323`; I name it after the agent's folder instead.
 - **Your agents survive a dead tmux.** When the tmux server dies, you see `↺ 4` the next time you start it. `prefix R` opens recoverable lanes in the dashboard. Search by workspace, tab, agent or folder. Press Enter to review the selected lane, then `y` to resume it. The preview shows the saved folder, its current branch when available and when the lane was last saved. `pitwall restore` brings back all recoverable lanes from the CLI. An agent you closed on purpose stays closed. Pitwall updates the recovery records when live tabs change. The picker skips missing folders and sessions that Claude, Codex or Hermes no longer stores. Inactive records expire after 30 days by default. Change the retention or turn layout autosave off in Settings under Agents and workspaces.
@@ -136,9 +135,9 @@ Open **Settings** from Lanes with Tab or type `settings`. Choose a category or t
 
 Turn on **Automanaged** in Settings to sort agent tabs, including ones opened later. Pitwall creates **needs-you**, **working**, **monitoring**, **review**, **draft** and **idle**. Each managed workspace appears in the tab strip, workspace list, and workspace cycling while it has a tab. Quiet tabs move through Review and reach Idle after a 15-minute grace period. Terminal redraws leave that deadline in place. Change **Idle timeout (seconds)** in Feature Preview. Enter 0 to move quiet tabs immediately.
 
-An unread result stays unread until its tab has been selected in an attached tmux client for 10 continuous seconds after completion. For tabs linked to several workspaces, use manual acknowledgement. Switching away resets the timer. **Review acknowledgement (seconds)** sets the interval. Use `k` in Inbox to acknowledge immediately, or set the interval to 0 for manual acknowledgement only. Acknowledged quiet tabs move to Idle when you leave them.
+An unread result stays unread until its tab has been selected in an attached tmux client for 10 continuous seconds after completion. Switching away resets the timer. **Review acknowledgement (seconds)** sets the interval. To acknowledge immediately, highlight the lane in Lanes and open its actions (`→`), then press `k` for **Mark as read**. Use this for tabs linked to several workspaces or set the interval to 0 for manual acknowledgement only. Acknowledged quiet tabs move to Idle when you leave them.
 
-A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. Unread results stay in Inbox even if a higher-priority signal places the tab elsewhere. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
+A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. In Lanes, search `state:asking` for blocking requests or `state:done` for unread results, wherever their tabs are. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
 
 The tab you are using moves after you leave it. Tabs with a shell pane or links to several workspaces stay in place. The project's recipe and restore records keep their workspace of origin. After a tmux restart, restored agent tabs are sorted again while the preview is on. Turning the preview off pauses routing and keeps tabs where they are.
 
@@ -209,6 +208,7 @@ When results continue offscreen, the line above the shortcuts shows how many are
 | Key | Does |
 | --- | --- |
 | *type* | Find lanes, workspaces, actions, commands and rows that plugins include in the main search. Name an action and a lane, like `rename ait` or `diff website`, and that action comes first, ready for `⏎`. `//rate limit` searches what the lanes printed, on `⏎` |
+| `F1` `F2` | Find requests or unread results across workspaces. Each shortcut appears in Lanes when the search is empty and there are matches. Esc clears the filter. |
 | `ctrl-n` `ctrl-e` | Down, up (the arrows too) |
 | `Page Up` `Page Down` | Move by a screen of results, keeping the current search |
 | `⏎` | Go to the lane · switch to the workspace · a plugin row's first action · run the action |
@@ -216,12 +216,12 @@ When results continue offscreen, the line above the shortcuts shows how many are
 | `1` `2` `3` | Answer the lane under the cursor when it asks (with the search empty) |
 | `space` | Read the lane's whole output, in `less` (with the search empty) |
 | `*` | Add or remove the highlighted lane from Favorites. Use it with an empty search or in the lane's actions (`→`). Favorites appear first in both groupings and among matching lanes in search. The star stays with the tmux pane until you remove it or close the pane. |
-| `→` | Every action on what is under the cursor, each on one key (and `n` `e` to move); besides the ones above: `D` the branch's diff against its base · `M` move and go there · `a` new lane (claude, codex, hermes) · `i` interrupt · `R` restart on the same session |
+| `→` | Every action on what is under the cursor, each on one key (and `n` `e` to move): `k` mark a completion as read · `D` the branch's diff against its base · `M` move and go there · `a` new lane (claude, codex, hermes) · `i` interrupt · `R` restart on the same session |
 | `undo` | Type it: the command that puts the tabs of the last move back |
 | `tab` `shift-tab` | Next and previous tab (Lanes, Settings, Plugins) |
 | `ctrl-f` | Lanes by workspace, or by state (working, idle, gone), remembered for the next time |
 | `esc` or `←` | Back: the actions, then the search, then the selection, then close (`ctrl-c` closes from anywhere) |
-| `?` | Every key (with the search empty) |
+| `?` | Open help with an empty search. Press Tab for the state legend, or type `legend` in Lanes to open it directly |
 
 **Usage in Settings.** Your Claude and Codex limits are shown with a bar, the time to each reset, and the week's pace: on pace, or how long it lasts at this rate. Each session gets a row with aligned columns: its agent, model, context used, tokens, the share read from the cache, its cost, turns, and today's time working and waiting on you (amber past ten minutes), with a total for all lanes. On the right, the session under the cursor in detail: tokens by kind, cost in total, per turn and per day, when it started and how long it has run. Cost is the API-list equivalent, from Anthropic's published prices for Claude models (1-hour cache writes included). For other agents add a line to `~/.config/pitwall/prices`, such as `gpt-6.2 <input> <output> <cache-write> <cache-read>` per million tokens; until then they show `—`. With `@pitwall-system on` you also get the machine's cpu and memory over the last two minutes. `pitwall stats --today` prints the same day per lane in a terminal.
 
@@ -279,13 +279,15 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 | `pitwall install [--write]` | Hooks for Claude Code, Codex and Hermes, and the agents' skill |
 | `pitwall doctor` | What is missing |
 | `pitwall demo [stop]` | A throwaway server with fake lanes |
-| `pitwall keys` | Every key |
+| `pitwall keys` | Dashboard and tmux shortcuts |
 
 ### Feature usage
 
 `pitwall features` ranks recorded use of dashboard and CLI features over UTC calendar days. A zero means no recorded use in that window since tracking began. Explicit plugin visits, actions and CLI commands are counted per plugin. Hooks, automatic refreshes and restored plugin views do not add feature events.
 
-Restore counts include requests, resumes sent to the harness, unavailable sessions, autosaved records and expired records. The same report includes timed acknowledgements and monitor detection and expiry. The logs contain feature IDs only and stay on this machine in `$XDG_STATE_HOME/pitwall/features` (default `~/.local/state/pitwall/features`). Prompts, search terms, workspace names, file paths and plugin payloads are excluded. Set `PITWALL_FEATURE_USAGE=off` in the CLI environment or `set-environment -g PITWALL_FEATURE_USAGE off` in tmux to stop recording new events. The report still reads previously recorded counts.
+Lanes counts searches started by typing or with F1 and F2, and the time bands for searches that lead to opening a lane. Restore counts requests, resume commands sent, matching SessionStart confirmations from Claude, Codex and Hermes, and launches without a matching confirmation within 45 seconds. A request reserves its session while it starts. If the pane is still a shell at the deadline, its saved record becomes eligible for retry. Recovery also counts unavailable sessions, autosaved records and expired records. Retention applies to inactive records.
+
+Review records the time from completion to automatic acknowledgement in seconds bands and counts acknowledgements using the 10-second setting. Monitoring counts why the last watcher was cleared: a completed task, an updated task snapshot, a timeout or a session change. The logs contain feature IDs only and stay on this machine in `$XDG_STATE_HOME/pitwall/features` (default `~/.local/state/pitwall/features`). Set `PITWALL_FEATURE_USAGE=off` in the CLI environment or `set-environment -g PITWALL_FEATURE_USAGE off` in tmux to stop recording new events. The report still reads previously recorded counts.
 
 ## Options
 

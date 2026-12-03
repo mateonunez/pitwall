@@ -110,6 +110,28 @@ prune_empty() {
     done
 }
 
+# Reconcile before choosing a workspace, including tabs that are still visible to a client.
+reconcile_monitors() (
+  watch_filter='#{&&:#{==:#{@pitwall_harness},claude},#{&&:#{@pitwall_monitors},#{&&:#{!=:#{@pitwall_monitor_tasks},-},#{@pitwall_monitor_tasks}}}}'
+  watch_rows="#{pane_id}$TAB#{@pitwall_session}$TAB#{@pitwall_monitors}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{@pitwall_monitor_tasks}$TAB#{@pitwall_transcript}"
+  if [ "$#" -eq 0 ]; then
+    set -- -a
+  else
+    set -- -t "$1"
+  fi
+  rows=$(tmux list-panes "$@" -f "$watch_filter" -F "$watch_rows" 2>/dev/null) || return 0
+  [ -n "$rows" ] || return 0
+  printf '%s\n' "$rows" | python3 -I "$DIR/lib/pitwall_monitor.py" |
+    while read -r pane sid total shell tasks left shell_left remaining; do
+      guard="#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:#{@pitwall_monitor_tasks},$tasks},#{&&:#{==:#{@pitwall_monitors},$total},#{==:#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0},$shell}}}}"
+      applied=$(tmux if-shell -F -t "$pane" "$guard" \
+        "set -p -t '$pane' @pitwall_monitors '$left'; set -p -t '$pane' @pitwall_shell_monitors '$shell_left'; set -p -t '$pane' @pitwall_monitor_tasks '$remaining'; display-message -p yes" 2>/dev/null) || continue
+      [ "$applied" = yes ] || continue
+      feature_use monitor-finished
+      [ "$left" != 0 ] || feature_use monitor-exit-finished
+    done
+)
+
 route_window() (
   win=$1
   snapshot=$(tmux display -p -t "$win" "#{?$ROUTE_READY,#{E:@pitwall-window-fmt} #{window_activity} #{?#{@pitwall_idle_due},#{@pitwall_idle_due},0} #{?#{@pitwall_idle_since},#{@pitwall_idle_since},0} #{?#{@pitwall_managed_bucket},#{@pitwall_managed_bucket},-} #{session_id} #{session_windows} $REVIEWED #{@pitwall_managed_index},}" 2>/dev/null)
@@ -186,6 +208,7 @@ route_lock() {
 cmd_route() (
   [ "$(tmux show -gqv @pitwall_automanaged)" = on ] || return 0
   route_lock || return 0
+  reconcile_monitors "$@"
   idle_after=$(tmux show -gqv @pitwall-idle-after)
   case $idle_after in '' | *[!0-9]*) idle_after=900 ;; esac
   [ "$idle_after" -le 2147483647 ] 2>/dev/null || idle_after=900
@@ -234,8 +257,17 @@ review_ack() (
   case $win:$pane:$visit:$seconds:$result in *[!@%A-Za-z0-9:_.-]*) return 0 ;; esac
   guard="#{&&:$REVIEW_VISIBLE,#{&&:#{==:#{window_id},$win},#{&&:#{==:$REVIEW_VISIT,$visit},#{&&:#{==:$REVIEW_SECONDS,$seconds},#{&&:#{==:$REVIEW_RESULT,$result},$REVIEW_UNREAD}}}}}"
   applied=$(tmux if-shell -F -t "$pane" "$guard" \
-    "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"; display-message -p yes" 2>/dev/null) || return 0
-  [ "$applied" != yes ] || feature_use review-ack
+    "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"; display-message -p -t '$pane' 'ack #{@pitwall_since}'" 2>/dev/null) || return 0
+  case $applied in 'ack '*) since=${applied#ack } ;; *) return 0 ;; esac
+  feature_use review-ack
+  if [ "$seconds" = 10 ]; then feature_use review-ack-setting-10s; else feature_use review-ack-setting-other; fi
+  case $since in '' | 0 | *[!0-9]*) return 0 ;; esac
+  elapsed=$(($(date +%s) - since))
+  if [ "$elapsed" -lt 0 ]; then return 0
+  elif [ "$elapsed" -le 10 ]; then feature_use review-ack-delay-up-to-10s
+  elif [ "$elapsed" -le 30 ]; then feature_use review-ack-delay-11-to-30s
+  elif [ "$elapsed" -le 120 ]; then feature_use review-ack-delay-31-to-120s
+  else feature_use review-ack-delay-over-120s; fi
 )
 
 # Recipe membership follows the original workspace while a tab is routed.

@@ -13,7 +13,6 @@ Where pitwall goes next, and the rules it keeps on the way.
 ## Shipped
 
 - **Restore.** The hook keeps one record per agent session. After tmux dies, `prefix R` opens recoverable lanes in the dashboard and resumes the one you choose. `pitwall restore` brings them all back.
-- **Inbox.** Review questions and unread completions across workspaces, answer questions, and mark individual completions as read from the dashboard.
 - **Lanes as worktrees.** `pitwall new` and `pitwall done`, on [gwm](https://github.com/kbrdn1/gwm) and [lumen](https://github.com/jnsahaj/lumen).
 - **Needs you, beyond the terminal.** `lane.state` signals to [OpenTimeline](https://github.com/mateonunez/opentimeline) through a system seat, with the lane's metrics; the credential renews itself.
 - **The dashboard** (`prefix Space`): one palette for lanes, workspaces, actions and commands, replacing the board, the workspace picker and the menu. Move, move and go, rename tabs and workspaces, select, new lane or gwm worktree, diff in lumen, close.

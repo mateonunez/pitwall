@@ -1,6 +1,6 @@
 # Local counts of feature use and changes to saved lane records.
 FEATURE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/features
-FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite inbox interrupt lane-list lane-stats mark-read monitor-detected monitor-expired move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-attempt restore-autosave restore-empty restore-expired restore-failed restore-lane restore-picker restore-unavailable review-ack search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
+FEATURE_CATALOG='answer branch-diff close-lane copy-resume dashboard diff favorite filter-needs-you filter-unread interrupt lane-list lane-search lane-search-open lane-search-open-up-to-5s lane-search-open-6-to-15s lane-search-open-over-15s lane-stats mark-read monitor-detected monitor-expired monitor-finished monitor-exit-expired monitor-exit-finished monitor-exit-session monitor-exit-snapshot move new-agent new-worktree next open-lazygit open-nvim open-pr page-navigation read-output rename-lane restart-lane restore restore-attempt restore-autosave restore-confirmed restore-empty restore-expired restore-failed restore-lane restore-picker restore-unavailable restore-unconfirmed review-ack review-ack-setting-10s review-ack-setting-other review-ack-delay-up-to-10s review-ack-delay-11-to-30s review-ack-delay-31-to-120s review-ack-delay-over-120s search search-output select-lanes send undo-move usage visit-lane visit-workspace workspace-close workspace-create workspace-recipe-run workspace-recipe-save workspace-rename worktree-done'
 
 feature_use() (
   [ "${PITWALL_FEATURE_USAGE:-on}" != off ] || return 0
@@ -55,7 +55,7 @@ feature_report() (
       valid = (day ~ /^[0-9]+$/ && day + 0 <= today)
       age = today - day
     }
-    valid && (($0 in known) || ($0 ~ /^plugin\.[a-z0-9][a-z0-9-]*\.(view|action|command)$/ && length($0) <= 79)) {
+    valid && (($0 in known) || $0 == "inbox" || ($0 ~ /^plugin\.[a-z0-9][a-z0-9-]*\.(view|action|command)$/ && length($0) <= 79)) {
       total[$0]++
       if (age < 7) week[$0]++
       if (age < 30) month[$0]++

@@ -43,7 +43,8 @@ S_id=() S_name=() S_dir=() S_harness=() S_at=() saved_pid='' saved_ready=0 saved
 I_kind=() I_ref=() I_text=() I_key=() # the list: head (a section title), lane, ws, act, cmd
 cur=0 cur_sig='' auto_pick=1 top=0                # the cursor (an item, and what it points at), the first row shown
 mode=browse                           # browse · actions · move · agent · prompt · confirm · help
-query='' found='' searched=0          # the search box; with a leading /, found holds the panes whose output matched
+help_page=keys help_top=0 help_rows=0
+query='' found='' searched=0 search_started=-1 # with a leading /, found holds the panes whose output matched
 target='' target_label=''             # what actions, move, prompts and confirmations apply to
 prompt_label='' prompt_do=''          # a prompt's question, and what ⏎ does with the answer
 follow='' notice='' pending='' back_sig='' other_sig='' first_go=''
@@ -265,7 +266,7 @@ saved_open() {
 
 saved_restore() {
   local sid=$1 out
-  if out=$("$PITWALL" restore --one "$sid" 2>&1); then notice="lane restored"
+  if out=$("$PITWALL" restore --one "$sid" 2>&1); then notice="resume requested"
   else notice="${out%%$'\n'*}"; notice=${notice:-'could not restore this lane'}; fi
   saved_start
   load_start
@@ -530,7 +531,7 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((n == 1)); then what='the selected lane' ag='the selected agent' ln='the selected lane' tb='the selected tab'; else ag="$n agents" ln="$n lanes" tb="$n tabs"; fi
   item act "go@$1" 'Go to the lane' '⏎'
   [ "${L_state[$1]}" = asking ] && item act "answer@$1" 'Answer: 1 2 3, as the agent offers' '1 2 3'
-  [ "$view" = inbox ] && [ "${L_state[$1]}" = done ] && item act "read@$1" 'Mark as read' k
+  if ((!n)) && [ "$view:${L_state[$1]}" = lanes:done ]; then item act "read@$1" 'Mark as read' k; fi
   if ((L_fav[$1])); then item act "unfavorite@${L_id[$1]}" 'Remove from favorites' '*'
   else item act "favorite@${L_id[$1]}" 'Add to favorites' '*'; fi
   item act "output@$1" 'Read the whole output' space
@@ -913,30 +914,6 @@ pv_build() { # pv_build <view>: its rows under their heads (a head the search em
   fi
 }
 
-inbox_build() {
-  local i state group='' keys='' since
-  for ((i = 0; i < ${#L_id[@]}; i++)); do
-    state=${L_state[i]}
-    case $state in asking | done) ;; *) continue ;; esac
-    [ -z "$query" ] || matches "${L_window[i]} ${L_session[i]} ${L_task[i]} ${L_harness[i]} $state ${L_q[i]-}" || continue
-    since=${L_since[i]}
-    keys+="$state ${since:-$now} $i"$'\n'
-  done
-  if [ -z "$keys" ]; then
-    section 'INBOX'
-    if [ -n "$query" ]; then item info '' '  No matching lanes'; else item info '' '  You are all caught up'; fi
-    return
-  fi
-  while read -r state since i; do
-    [ -n "$state" ] || continue
-    if [ "$state" != "$group" ]; then
-      group=$state
-      if [ "$state" = asking ]; then section 'QUESTIONS'; else section 'UNREAD COMPLETIONS'; fi
-    fi
-    lane_item "$i"
-  done < <(printf '%s' "$keys" | LC_ALL=C sort -s -k1,1 -k2,2n)
-}
-
 setting_info() { # the selected catalogue entry, or a named custom resume command
   local i
   setting_title="Resume ${1#resume-}" setting_kind=resume setting_current=$profile_value setting_default=- setting_help='Include {id} where the saved session ID belongs. Clear the field to remove the custom command.'
@@ -1017,7 +994,6 @@ build() {
           else t='No recoverable lanes'; fi
           info "  ${DIM}$t${R}" "$((2 + ${#t}))"
         fi
-      elif [ "$view" = inbox ]; then inbox_build
       elif [ "$view" = settings ]; then settings_rows
       elif [ "$view" = integrations ]; then plugins_rows
       elif [ "$view" = usage ]; then usage
@@ -1067,7 +1043,6 @@ build() {
         fi
         if ((restorable)); then section 'TO RESTORE'; item cmd restore "Find a recoverable lane ($restorable)" s; fi
         section 'COMMANDS'
-        item cmd inbox 'Open Inbox' ''
         item cmd settings 'Open Settings' ''
         item cmd integrations 'Open Plugins' ''
         item cmd newws 'New workspace…' c
@@ -1084,8 +1059,8 @@ build() {
         fi
       else
         lower "$query"
-        [ "$lo" = inbox ] && item cmd inbox 'Open Inbox' ''
         case $lo in config | settings) item cmd settings 'Open Settings' '' ;; esac
+        case $lo in states | legend) item cmd help@states 'Open state legend' '' ;; esac
         [ "$lo" != plugins ] || item cmd integrations 'Open Plugins' ''
         [ "$lo" != usage ] || item cmd usage 'Open Usage' ''
         if [ "${query%% *}" = up ]; then recipes; fi
@@ -1735,7 +1710,6 @@ side() { # side <width> → R_lines (array of drawn lines)
         up) say "pitwall up ${ref#up@}: brings back the tabs that are missing (agents resume their last session), keeps the rest, then takes you there." ;;
         upsave) say "Writes ~/.config/pitwall/up/$(here_ws).toml from its tabs: each one's folder, agent or running command. Then «up» brings it back any time." ;;
         selstate) say "Adds every lane in that state to the selection: then ctrl-x closes them, ctrl-w moves them." ;;
-        inbox) say "Questions and unread completions from every workspace." ;;
         settings) say "Customize the dashboard and try Feature Previews." ;;
         usage) say "Session activity, context, tokens and estimated cost." ;;
         integrations) say "View and manage installed integrations." ;;
@@ -1743,7 +1717,7 @@ side() { # side <width> → R_lines (array of drawn lines)
         read) say "Clears the unread mark on this lane." ;;
         restore) say "Browse recoverable lanes and resume the one you choose." ;;
         search) say "Searches the last 500 lines of every lane." ;;
-        help) say "Every key of the dashboard." ;;
+        help) say "Dashboard keys and the meaning of each state." ;;
         agent:*) say "Opens a tab running ${ref#agent:}" ;;
         pa) say "${A_desc[${ref#pa@}]}" ;;
         pvretry) say "Asks ${PV_name[${ref#pvretry@}]} again. A view also looks again on its own." ;;
@@ -1753,9 +1727,36 @@ side() { # side <width> → R_lines (array of drawn lines)
 }
 
 draw_help() {
-  local out="${E}[H${E}[J"$'\n'"  ${BOLD}${TEXT}pit${AMBER}wall${R}  ${MUTED}keys${R}"$'\n'$'\n' l k
-  for l in \
+  local next=states
+  [ "$help_page" = keys ] || next=keys
+  local out="${E}[H${E}[J"$'\n'"  ${BOLD}${TEXT}pit${AMBER}wall${R}  ${TEXT}${help_page}${R}    ${MUTED}Tab $next · Esc back${R}"$'\n'$'\n'
+  local l k state label meaning glyph colour
+  if [ "$help_page" = states ]; then
+    for l in \
+      'asking|Needs you|The agent is waiting for input or approval.' \
+      'working|Working|The agent or a subagent is working.' \
+      'monitoring|Monitoring|A background watcher is running.' \
+      'done|Review|The result is ready and unread.' \
+      'draft|Draft|The agent prompt has unsent input.' \
+      'idle|Idle|The agent is quiet and ready for input.' \
+      'failed|Failed|The last turn ended with an error.' \
+      'gone|Gone|The agent exited.'; do
+      IFS='|' read -r state label meaning <<<"$l"
+      case $state in
+        monitoring) glyph='◉' colour=$BLUE ;;
+        draft) glyph=' ' colour=$TEXT ;;
+        *) style "$state" ;;
+      esac
+      fill $((13 - ${#label})) ' '
+      out+="  ${colour}${glyph}${R}  ${TEXT}${label}${R}${fl}${MUTED}${meaning}${R}"$'\n'
+    done
+    printf '%s' "$out"
+    dirty=0
+    return
+  fi
+  local key_help=(
     'type:find lanes, workspaces, actions, commands (in a plugin view, what it lists)' ':an action and a lane, like «rename ait», put that action first' \
+    'F1 F2:filter requests or unread results in Lanes (search empty)' \
     '//text:search the lanes'"'"' output (⏎)' \
     'ctrl-n ctrl-e:down, up (the arrows too)' '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
     'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
@@ -1763,19 +1764,28 @@ draw_help() {
     ':ctrl-p PR · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close' \
     '*:add or remove the highlighted lane from favorites (search empty, or in its actions)' '1 2 3:answer the lane under the cursor when it asks (search empty)' 'space:read its whole output (search empty)' \
     'in actions:n e to move, and a letter: also D branch diff · M move and go · a new lane · i interrupt · R restart' \
+    'k:mark an unread lane as read (in its actions)' \
     'page up · down:move by a screen of results' \
-    'ctrl-z:Inbox from Lanes · k marks a completion as read (search empty)' \
     'ctrl-f:lanes by workspace, or by state (working, idle, gone); remembered' \
     'up · ctrl-u:the workspace recipes: ⏎ brings one up (only what is missing); save the current one as a recipe' \
     'selection:ctrl-v picks lanes («select idle» picks them all); then ctrl-x closes, ctrl-w moves, ctrl-s writes to them' \
     'ctrl-c:close, from anywhere' \
     'u:undo the last move (a command, with the search empty or «undo»)' \
-    'esc ←:back: the actions, then the search, then the selection, then close'; do
+    'esc ←:back: the actions, then the search, then the selection, then close'
+  )
+  help_rows=$((lines > 4 ? lines - 4 : 1))
+  help_last=$((${#key_help[@]} > help_rows ? ${#key_help[@]} - help_rows : 0))
+  ((help_top <= help_last)) || help_top=$help_last
+  local i room=$((cols > 18 ? cols - 18 : 1))
+  for ((i = help_top; i < ${#key_help[@]} && i < help_top + help_rows; i++)); do
+    l=${key_help[i]}
     k=${l%%:*}
+    meaning=${l#*:}
+    ((${#meaning} <= room)) || meaning="${meaning:0:room-1}…"
     fill $((14 - ${#k} > 0 ? 14 - ${#k} : 0)) ' ' # by characters: printf pads ⏎ and → by their bytes
-    out+="  ${AMBER}${k}${R}${fl} ${l#*:}"$'\n'
+    out+="  ${AMBER}${k}${R}${fl} ${meaning}"$'\n'
   done
-  out+=$'\n'"  ${DIM}Selection follows lanes, not rows, and an action always says what it applies to. Any key to go back.${R}"
+  ((help_last == 0)) || out+="${E}[${lines};1H  ${DIM}Page Up / Down for more keys${R}"
   printf '%s' "$out"
   dirty=0
 }
@@ -1799,18 +1809,10 @@ footer() {
       if [ -n "$query" ]; then esc_does=clear
       elif [ "$view" != lanes ]; then esc_does=back
       elif ((picked)); then esc_does=unselect; else esc_does=close; fi
-      local prev_view='shift-tab:previous' inbox_key='ctrl-z:inbox'
+      local prev_view='shift-tab:previous'
       neighbor_view 1
       if [ "$view" = restore ]; then
         if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' 'ctrl-n e:down up' "esc:$esc_does"
-        else chips "esc:$esc_does"; fi
-      elif [ "$view" = inbox ]; then
-        local review=''
-        if [ "${I_kind[cur]-}" = lane ]; then
-          if [ -z "$query" ]; then
-            if [ "${L_state[${I_ref[cur]}]}" = asking ]; then review='1 2 3:answer'; else review='k:mark as read'; fi
-          fi
-          chips ${review:+"$review"} '⏎:go' '→:actions' 'ctrl-n e:down up' "esc:$esc_does"
         else chips "esc:$esc_does"; fi
       elif [ "$view" = settings ] || [ "$view" = integrations ]; then
         case ${I_kind[cur]-} in
@@ -1819,7 +1821,7 @@ footer() {
           *) chips "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
         esac
       elif [ "$view" = usage ]; then chips '⏎:go to the lane' '→:actions' "tab:$nvl" "$prev_view" 'ctrl-n e:down up' "esc:$esc_does"
-      elif ((picked)) && [ "$view" = lanes ]; then chips '⏎:go' '→:actions' "$inbox_key" "esc:$esc_does" "tab:$nvl" "$prev_view" "ctrl-w:move $picked" "ctrl-x:close $picked" "ctrl-s:write $picked"
+      elif ((picked)) && [ "$view" = lanes ]; then chips '⏎:go' '→:actions' "esc:$esc_does" "tab:$nvl" "$prev_view" "ctrl-w:move $picked" "ctrl-x:close $picked" "ctrl-s:write $picked"
       elif [ "${view:0:1}" = p ]; then
         if ! pv_commands "${view#p}"; then
           local go=open lk='' j
@@ -1837,8 +1839,8 @@ footer() {
           [ "${L_state[${I_ref[cur]}]}" != asking ] || answer_key='1 2 3:answer'
           read_key='space:output'
         fi
-        chips ${answer_key:+"$answer_key"} '⏎:go' "$inbox_key" '→:actions' "tab:$nvl" "$prev_view" "$read_key" "esc:$esc_does"
-      else chips '⏎:go / run' '→:actions' "$inbox_key" "esc:$esc_does" "tab:$nvl" "$prev_view" 'ctrl-n e:down up' 'ctrl+key:act'; fi
+        chips ${answer_key:+"$answer_key"} '⏎:go' '→:actions' "tab:$nvl" "$prev_view" "$read_key" "esc:$esc_does"
+      else chips '⏎:go / run' '→:actions' "esc:$esc_does" "tab:$nvl" "$prev_view" 'ctrl-n e:down up' 'ctrl+key:act'; fi
       ;;
     actions) chips 'n e:down up' '⏎:run' 'a letter:direct' 'tab:next view' 'shift-tab:previous view' 'esc:back' ;;
     setting)
@@ -1910,7 +1912,6 @@ draw() {
   [ -n "$plugin_name" ] && hint="$plugin_name · ${PV_hint[${view#p}]:-filter items}"
   [ "$view" = usage ] && hint="Usage · ${u_status:-find sessions: lane, workspace, agent, model}"
   [ "$view" = restore ] && hint='find a recoverable lane'
-  [ "$view" = inbox ] && hint='Inbox · filter lanes'
   [ "$view" = settings ] && hint="Settings · ${settings_group:+$settings_group · }find a setting"
   [ "$view" = integrations ] && hint='Plugins · find an integration'
   case $mode in
@@ -1922,7 +1923,15 @@ draw() {
     setting-profile) box=$AMBER label='Agent name ❯' hint='Find a resume command' ;;
     actions | agent | confirm) hint='esc to go back to the search' ;;
   esac
-  ((${#hint} <= cols / 2)) || hint="${hint:0:cols/2-1}…"
+  local hint_limit=$((cols / 2))
+  if [ "$mode:$view:$query" = browse:lanes: ] && ((c_ask || c_done)); then
+    local shortcuts=''
+    ((c_ask == 0)) || shortcuts="F1 Needs you ($c_ask)"
+    ((c_done == 0)) || shortcuts+="${shortcuts:+ · }F2 Unread ($c_done)"
+    ((cols - 13 <= hint_limit)) || hint_limit=$((cols - 13))
+    if ((${#hint} + ${#shortcuts} + 3 <= hint_limit)); then hint+=" · $shortcuts"; else hint=$shortcuts; fi
+  fi
+  ((${#hint} <= hint_limit)) || hint="${hint:0:hint_limit-1}…"
   local inner=$((cols - 6)) q=$query cursor='' right_of_cursor=''
   case $mode in
     browse | move | prompt) cursor="${AMBER}▏${R}" ;;
@@ -2012,13 +2021,22 @@ spin() {
 # --- actions ------------------------------------------------------------------------------------------------
 
 jump() {
-  local id=${L_id[$1]}
-  [ -n "$id" ] && tmux switch-client -t "$id" \; select-window -t "$id" \; select-pane -t "$id" && feature_use visit-lane
+  local id=${L_id[$1]} elapsed
+  if [ -n "$id" ] && tmux switch-client -t "$id" \; select-window -t "$id" \; select-pane -t "$id"; then
+    feature_use visit-lane
+    if [ "$view" = lanes ] && [ -n "$query" ] && ((search_started >= 0)); then
+      elapsed=$((SECONDS - search_started))
+      feature_use lane-search-open
+      if ((elapsed <= 5)); then feature_use lane-search-open-up-to-5s
+      elif ((elapsed <= 15)); then feature_use lane-search-open-6-to-15s
+      else feature_use lane-search-open-over-15s; fi
+    fi
+  fi
   exit 0
 }
 
 # Back to the list, on what the cursor was on before tab: an answer must never land on the lane above it.
-to_browse() { mode=browse query='' found='' searched=0 target='' follow='' cur_sig=${back_sig:-$cur_sig} back_sig=''; build; peek; }
+to_browse() { mode=browse query='' search_started=-1 found='' searched=0 target='' follow='' cur_sig=${back_sig:-$cur_sig} back_sig=''; build; peek; }
 
 windows_of() { # windows_of <lane>: the windows to move, the selection's if there is one; also sets target_label
   local m rest ids='' w wins='' n
@@ -2112,7 +2130,7 @@ act() { # act <ref>: what an action or a command does
   marks_n
   if ((mc)); then case $code in close | interrupt | restart | write | rename) group_act "$code"; return ;; esac; fi
   case $code in
-    inbox | interrupt) feature_use "$code" ;;
+    interrupt) feature_use "$code" ;;
     select | selstate | selquery) feature_use select-lanes ;;
     output) feature_use read-output ;;
     copy) feature_use copy-resume ;;
@@ -2229,7 +2247,6 @@ act() { # act <ref>: what an action or a command does
     wsclose) target=$arg; upper "$arg"; target_label="close $u"; mode=confirm prompt_do=wsclose dirty=1 ;;
     newws) ask 'new workspace' "$( [ "$mode" = browse ] && printf '%s' "$query")" newws ;;
     movenew) do_move "$query" ;;
-    inbox) view=inbox top=0 cur_sig='' notice=''; to_browse ;;
     read)
       [ "${L_state[arg]}" = done ] || return
       if lane_if_current "$arg" "set -p -t ${L_id[arg]} @pitwall_state idle; set -p -t ${L_id[arg]} @pitwall_reviewed 1"; then
@@ -2251,7 +2268,10 @@ act() { # act <ref>: what an action or a command does
       for ((i = 0; i < ${#L_id[@]}; i++)); do tmux capture-pane -p -J -t "${L_id[i]}" -S -500 2>/dev/null | grep -qiF -- "${query:1}" && found+="${L_id[i]}|"; done
       cur_sig=''; build; peek
       ;;
-    help) mode=help dirty=1 ;;
+    help)
+      mode=help help_page=keys help_top=0 dirty=1
+      [ "$arg" != states ] || help_page=states
+      ;;
     agent:*)
       ws=${target%%"$US"*} dir=${target#*"$US"} i=${code#agent:}
       new_tab "$ws" "$dir" '' "$i" || { notice='no tab opened'; to_browse; return; }
@@ -2589,6 +2609,7 @@ if [ "${1:-}" != --restore ]; then
 fi
 resize
 feature_use dashboard
+"$PITWALL" _route >/dev/null 2>&1 &
 load
 i=$(lane_of "${from-}")
 if [ -z "$i" ] && [ -n "${from_win-}" ]; then
@@ -2631,13 +2652,33 @@ while :; do
     case $rest in
       '[A') k=$'\x05' ;; '[B') k=$'\x0e' ;; '[C') k=RIGHT ;; '[D') k=LEFT ;; '[Z') k=BTAB ;;
       '[H' | OH) k=HOME ;; '[F' | OF) k=END ;;
+      OP) k=F1 ;; OQ) k=F2 ;;
       '[1' | '[3' | '[4' | '[5' | '[6' | '[7' | '[8')
         r2=''; IFS= read -rsn1 -t "$ESCWAIT" r2
-        if [ "$r2" = '~' ]; then k=$rest; else k=ESC pending="$rest$r2$pending"; fi ;;
+        case $rest:$r2 in
+          '[1:1' | '[1:2')
+            r3=''; IFS= read -rsn1 -t "$ESCWAIT" r3
+            case $r2:$r3 in '1:~') k=F1 ;; '2:~') k=F2 ;; *) k=ESC pending="$rest$r2$r3$pending" ;; esac ;;
+          *:~) k=$rest ;;
+          *) k=ESC pending="$rest$r2$pending" ;;
+        esac ;;
       '') k=ESC ;; *) k=ESC pending="$rest$pending" ;;
     esac
   fi
-  [ "$mode" = help ] && { mode=browse dirty=1; continue; }
+  if [ "$mode" = help ]; then
+    case $k in
+      $'\t' | BTAB) if [ "$help_page" = keys ]; then help_page=states; else help_page=keys; fi ;;
+      '[5' | '[6')
+        if [ "$help_page" = keys ]; then
+          if [ "$k" = '[5' ]; then help_top=$((help_top > help_rows ? help_top - help_rows : 0))
+          else help_top=$((help_top + help_rows)); fi
+        fi ;;
+      $'\x03') exit 0 ;;
+      *) mode=browse ;;
+    esac
+    dirty=1
+    continue
+  fi
   if [ "$mode" = setting-text ] || [ "$mode" = setting-profile ]; then
     case $k in
       $'\x7f' | $'\b')
@@ -2658,6 +2699,18 @@ while :; do
     continue
   fi
   case $k in
+    F1 | F2)
+      if [ "$mode:$view:$query" = browse:lanes: ]; then
+        if [ "$k" = F1 ]; then filter=asking filter_event=filter-needs-you; else filter=done filter_event=filter-unread; fi
+        case " ${L_state[*]} " in
+          *" $filter "*)
+            query="state:$filter" search_started=$SECONDS cur_sig='' auto_pick=1 top=0
+            feature_use "$filter_event"
+            feature_use lane-search
+            build; peek ;;
+        esac
+      fi
+      continue ;;
     $'\x0e') step 1; continue ;; # ctrl-n, or ↓
     $'\x05') step -1; continue ;; # ctrl-e, or ↑
     '[5' | '[6')
@@ -2677,8 +2730,7 @@ while :; do
   if [ ${#k} = 1 ] && [[ $k == [[:cntrl:]] ]] && [ "$k" != $'\b' ]; then # ctrl+letter: an action, even mid-search
     printf -v o '%d' "'$k"
     if ((o >= 1 && o <= 26)); then
-      if ((o == 26)) && [ "$mode" = browse ] && [ "$view" = lanes ]; then act inbox; continue; fi
-      if ((o == 21)) && [ "$mode:$view" = browse:lanes ]; then query='up ' cur_sig='' top=0; build; continue; fi # ctrl-u: the recipes
+      if ((o == 21)) && [ "$mode:$view" = browse:lanes ]; then query='up ' search_started=-1 cur_sig='' top=0; build; continue; fi # ctrl-u: the recipes
       if ((o == 6)) && [ "$mode:$view" = browse:lanes ]; then # ctrl-f: lanes by workspace, or by state; remembered
         act grouping
         continue
@@ -2690,9 +2742,8 @@ while :; do
   # With the search empty some keys act at once: 1 2 3 answer an asking lane, space reads its output; in a plugin
   # view that lists only commands (its source is down, say), the letters of its commands run them.
   if [ "$mode" = browse ] && [ -z "$query" ]; then
-    if { [ "$view" = lanes ] || [ "$view" = inbox ]; } && [ "${I_kind[cur]-}" = lane ]; then
+    if [ "$view" = lanes ] && [ "${I_kind[cur]-}" = lane ]; then
       case $k in
-        k) if [ "$view" = inbox ] && [ "${L_state[${I_ref[cur]}]}" = done ]; then act "read@${I_ref[cur]}"; continue; fi ;;
         '*') i=${I_ref[cur]}; if ((L_fav[i])); then act "unfavorite@${L_id[i]}"; else act "favorite@${L_id[i]}"; fi; continue ;;
         [123]) answer_lane "${I_ref[cur]}" "$k" && continue ;;
         ' ') act "output@${I_ref[cur]}"; continue ;;
@@ -2706,11 +2757,14 @@ while :; do
     browse | move | prompt) # the search box takes the typing
       case $k in
         $'\x7f' | $'\b') query=${query%?} searched=0 ;;
-        '?') if [ "$mode" = browse ] && [ -z "$query" ]; then mode=help dirty=1; continue; fi; query+=$k ;;
+        '?') if [ "$mode" = browse ] && [ -z "$query" ]; then act help; continue; fi; query+=$k ;;
         RIGHT | LEFT) continue ;;
         *)
           [[ $k == [[:print:]] ]] || continue
-          if [ "$mode" = browse ] && [ -z "$query" ]; then feature_use search; fi
+          if [ "$mode" = browse ] && [ -z "$query" ]; then
+            if [ "$view" = lanes ]; then search_started=$SECONDS; feature_use lane-search; fi
+            feature_use search
+          fi
           query+=$k searched=0
           ;;
       esac
