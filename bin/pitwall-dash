@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # pitwall dashboard: one palette for every lane, workspace and action (prefix Space).
 #
-# Type to find anything: lanes, workspaces, actions, commands. ctrl-n / ctrl-e (or the arrows) move, the Colemak
-# way; ⏎ does the obvious thing (go to a lane, switch to a workspace, run an action); ctrl+letter runs an action
+# Type to find anything: lanes, workspaces, actions, commands. The arrows or the configured navigation keys move;
+# ⏎ does the obvious thing (go to a lane, switch to a workspace, run an action); ctrl+letter runs an action
 # on the lane under the cursor even mid-search (ctrl-d diff, ctrl-o nvim…); → lists every action,
 # each on one key; esc steps back: the actions, then the search, then the selection, then the dashboard.
 # With the search empty it shows who waits for you, then every lane by workspace.
@@ -74,6 +74,15 @@ resume_run='' resume_owner='' resume_page='' resume_parent='' resume_parent_quer
 resume_selection='' meter_running=0
 spot_rows=()
 AGENT=$(tmux show -gqv @pitwall-agent 2>/dev/null); AGENT=${AGENT:-claude}
+
+navigation_layout() {
+  case $1 in
+    colemak) nav_down=n nav_up=e down_control=$'\x0e' up_control=$'\x05' mark_key=k ;;
+    *) nav_down=j nav_up=k down_control=$'\n' up_control=$'\x0b' mark_key=K ;;
+  esac
+  nav_hint="ctrl-$nav_down $nav_up:down up"
+}
+navigation_layout "$("$PITWALL" settings keyboard-layout)"
 
 resize() { cols=$(tput cols) lines=$(tput lines); printf '%s[2J' "$E"; dirty=1; }
 clock() { if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then printf -v now '%(%s)T' -1; else now=$(date +%s); fi; }
@@ -531,7 +540,7 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((n == 1)); then what='the selected lane' ag='the selected agent' ln='the selected lane' tb='the selected tab'; else ag="$n agents" ln="$n lanes" tb="$n tabs"; fi
   item act "go@$1" 'Go to the lane' '⏎'
   [ "${L_state[$1]}" = asking ] && item act "answer@$1" 'Answer: 1 2 3, as the agent offers' '1 2 3'
-  if ((!n)) && [ "$view:${L_state[$1]}" = lanes:done ]; then item act "read@$1" 'Mark as read' k; fi
+  if ((!n)) && [ "$view:${L_state[$1]}" = lanes:done ]; then item act "read@$1" 'Mark as read' "$mark_key"; fi
   if ((L_fav[$1])); then item act "unfavorite@${L_id[$1]}" 'Remove from favorites' '*'
   else item act "favorite@${L_id[$1]}" 'Add to favorites' '*'; fi
   item act "output@$1" 'Read the whole output' space
@@ -560,7 +569,7 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
 }
 
 # ctrl+letter runs an action on the lane under the cursor from anywhere, the search included (letters alone type).
-# Not ctrl-a ctrl-b (tmux prefixes), ctrl-e ctrl-n (moving), ctrl-h ctrl-i ctrl-j ctrl-m (backspace, tab, enter).
+# The selected navigation keys, tmux prefixes, and terminal editing keys take priority.
 CTRL_ACTS='s:write d:diff o:nvim g:lazygit p:pr w:move r:rename v:select t:worktree y:copy x:close'
 ctrl_key() { # ctrl_key <action ref> → $ck, the letter after ctrl, or ''
   local p code=${1%%@*}
@@ -568,10 +577,11 @@ ctrl_key() { # ctrl_key <action ref> → $ck, the letter after ctrl, or ''
   if [ "$code" = pa ]; then
     p=${1#*@}
     [ "${A_row[p]}" != - ] || return
-    if [ "${A_verb[p]}" = run ]; then
-      case ${A_a1[p]} in ctrl-[dkoqrstvwxy]) ck=${A_a1[p]#ctrl-}; return ;; esac
-    fi
-    case ${A_key[p]} in [dkoqrstuvwxyz]) ck=${A_key[p]} ;; esac # not ctrl-f (grouping) nor ctrl-l (tmux)
+    case ${A_verb[p]}:${A_a1[p]} in
+      run:ctrl-[dkoqrstvwxy]) ck=${A_a1[p]#ctrl-} ;;
+      *) case ${A_key[p]} in [dkoqrstuvwxyz]) ck=${A_key[p]} ;; esac ;;
+    esac
+    case $ck in "$nav_down" | "$nav_up") ck='' ;; esac
     return
   fi
   [ "$code" = go ] && [ "${target%%:*}" = prow ] && { [ "$1" = "${first_go:-}" ] && ck=g; return; }
@@ -626,11 +636,16 @@ ctrl_act() { # ctrl_act <letter>: on the lane (or a plugin's row) under the curs
 }
 
 row_actions() { # row_actions <row>: its plugin's actions (the first on ⏎), and after the first the lanes it goes with
-  local i x k=l n=0
+  local i x k=l n=0 shortcut
   first_go=''
   for ((x = 0; x < ${#A_v[@]}; x++)); do
     [ "${A_v[x]}" = "${P_v[$1]}" ] && [ "${A_row[x]}" = "${P_id[$1]}" ] || continue
-    if ((n++)); then item act "pa@$x" "${A_label[x]}" "${A_key[x]}"; continue; fi
+    if ((n++)); then
+      shortcut=${A_key[x]}
+      case $shortcut in "$nav_down" | "$nav_up") shortcut='' ;; esac
+      item act "pa@$x" "${A_label[x]}" "$shortcut"
+      continue
+    fi
     item act "pa@$x" "${A_label[x]}" '⏎'
     for ((i = 0; i < ${#L_id[@]}; i++)); do
       linked "$1" "$i" || continue
@@ -1758,13 +1773,13 @@ draw_help() {
     'type:find lanes, workspaces, actions, commands (in a plugin view, what it lists)' ':an action and a lane, like «rename ait», put that action first' \
     'F1 F2:filter requests or unread results in Lanes (search empty)' \
     '//text:search the lanes'"'"' output (⏎)' \
-    'ctrl-n ctrl-e:down, up (the arrows too)' '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
+    "ctrl-$nav_down ctrl-$nav_up:down, up (the arrows too)" '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
     'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
     'ctrl+key:an action at once, even while you search: ctrl-s write · ctrl-d diff · ctrl-o nvim · ctrl-g lazygit' \
     ':ctrl-p PR · ctrl-w move · ctrl-r rename · ctrl-v select · ctrl-t worktree · ctrl-y copy resume · ctrl-x close' \
     '*:add or remove the highlighted lane from favorites (search empty, or in its actions)' '1 2 3:answer the lane under the cursor when it asks (search empty)' 'space:read its whole output (search empty)' \
-    'in actions:n e to move, and a letter: also D branch diff · M move and go · a new lane · i interrupt · R restart' \
-    'k:mark an unread lane as read (in its actions)' \
+    "in actions:$nav_down $nav_up to move, and a letter: also D branch diff · M move and go · a new lane · i interrupt · R restart" \
+    "$mark_key:mark an unread lane as read (in its actions)" \
     'page up · down:move by a screen of results' \
     'ctrl-f:lanes by workspace, or by state (working, idle, gone); remembered' \
     'up · ctrl-u:the workspace recipes: ⏎ brings one up (only what is missing); save the current one as a recipe' \
@@ -1812,7 +1827,7 @@ footer() {
       local prev_view='shift-tab:previous'
       neighbor_view 1
       if [ "$view" = restore ]; then
-        if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' 'ctrl-n e:down up' "esc:$esc_does"
+        if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' "$nav_hint" "esc:$esc_does"
         else chips "esc:$esc_does"; fi
       elif [ "$view" = settings ] || [ "$view" = integrations ]; then
         case ${I_kind[cur]-} in
@@ -1820,29 +1835,29 @@ footer() {
           nav) chips '⏎:open' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
           *) chips "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
         esac
-      elif [ "$view" = usage ]; then chips '⏎:go to the lane' '→:actions' "tab:$nvl" "$prev_view" 'ctrl-n e:down up' "esc:$esc_does"
+      elif [ "$view" = usage ]; then chips '⏎:go to the lane' '→:actions' "tab:$nvl" "$prev_view" "$nav_hint" "esc:$esc_does"
       elif ((picked)) && [ "$view" = lanes ]; then chips '⏎:go' '→:actions' "esc:$esc_does" "tab:$nvl" "$prev_view" "ctrl-w:move $picked" "ctrl-x:close $picked" "ctrl-s:write $picked"
       elif [ "${view:0:1}" = p ]; then
         if ! pv_commands "${view#p}"; then
           local go=open lk='' j
           [ "${I_kind[cur]-}" = prow ] && first_act "${I_ref[cur]}" && [ -n "$fa" ] && lower "${A_label[fa]%% *}" && go=$lo
           if [ "${I_kind[cur]-}" = prow ]; then for ((j = 0; j < ${#L_id[@]}; j++)); do linked "${I_ref[cur]}" "$j" && lk='ctrl-g:its lane' && break; done; fi
-          chips "⏎:$go" ${lk:+"$lk"} '→:actions' "tab:$nvl" "$prev_view" 'ctrl-n e:down up' "esc:$esc_does"
+          chips "⏎:$go" ${lk:+"$lk"} '→:actions' "tab:$nvl" "$prev_view" "$nav_hint" "esc:$esc_does"
         else
           local keys='' j
           for ((j = 0; j < ${#I_kind[@]}; j++)); do [ "${I_kind[j]}" = cmd ] && keys+="${I_key[j]} "; done
-          chips '⏎:run' "${keys% }:direct" "tab:$nvl" "$prev_view" 'ctrl-n e:down up' "esc:$esc_does"
+          chips '⏎:run' "${keys% }:direct" "tab:$nvl" "$prev_view" "$nav_hint" "esc:$esc_does"
         fi
       elif [ "${I_kind[cur]-}" = lane ]; then
-        local answer_key='' read_key='ctrl-n e:down up'
+        local answer_key='' read_key="$nav_hint"
         if [ -z "$query" ]; then
           [ "${L_state[${I_ref[cur]}]}" != asking ] || answer_key='1 2 3:answer'
           read_key='space:output'
         fi
         chips ${answer_key:+"$answer_key"} '⏎:go' '→:actions' "tab:$nvl" "$prev_view" "$read_key" "esc:$esc_does"
-      else chips '⏎:go / run' '→:actions' "esc:$esc_does" "tab:$nvl" "$prev_view" 'ctrl-n e:down up' 'ctrl+key:act'; fi
+      else chips '⏎:go / run' '→:actions' "esc:$esc_does" "tab:$nvl" "$prev_view" "$nav_hint" 'ctrl+key:act'; fi
       ;;
-    actions) chips 'n e:down up' '⏎:run' 'a letter:direct' 'tab:next view' 'shift-tab:previous view' 'esc:back' ;;
+    actions) chips "$nav_down $nav_up:down up" '⏎:run' 'a letter:direct' 'tab:next view' 'shift-tab:previous view' 'esc:back' ;;
     setting)
       setting_info "$editing_setting"
       if [ "${I_ref[cur]}" = "$setting_current" ]; then chips '⏎:done' 'esc:cancel' '↑ ↓:choose'
@@ -1850,8 +1865,8 @@ footer() {
       ;;
     setting-text) chips '⏎:save' 'esc:cancel' 'ctrl-u:clear' 'ctrl-d:default' ;;
     setting-profile) chips '⏎:choose agent' 'esc:cancel' 'ctrl-u:clear' ;;
-    move) chips 'ctrl-n e:down up' '⏎:move here' 'esc:back' ;;
-    agent) chips 'n e:down up' '⏎:open' 'esc:back' ;;
+    move) chips "$nav_hint" '⏎:move here' 'esc:back' ;;
+    agent) chips "$nav_down $nav_up:down up" '⏎:open' 'esc:back' ;;
     prompt) chips '⏎:confirm' 'esc:cancel' ;;
     confirm) chips "y:yes, $target_label" 'esc:no' ;;
   esac
@@ -2072,10 +2087,11 @@ ask() { # ask <label> <initial> <what ⏎ does>
 }
 
 run_inline() { # run a full-screen program here (lumen, less, lazygit), then come back
+  stop_key_reader
   printf '%s[?25h%s[?7h%s[2J%s[H' "$E" "$E" "$E" "$E"
   [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null
   "$@"
-  raw_tty
+  start_key_reader
   printf '%s[?25l%s[?7l' "$E" "$E"
   resize
 }
@@ -2462,7 +2478,9 @@ save_setting() {
     dirty=1
     return
   fi
-  case $key in grouping) GROUP=$value ;; automanaged) AUTO=$value ;; agent) AGENT=$value ;; esac
+  case $key in grouping) GROUP=$value ;; automanaged) AUTO=$value ;; agent) AGENT=$value ;;
+    keyboard-layout) navigation_layout "$value" ;;
+  esac
   for ((i = 0; i < ${#K_id[@]}; i++)); do
     [ "${K_id[i]}" != "$key" ] || { K_live[i]=$value; break; }
   done
@@ -2585,16 +2603,23 @@ back() { # esc: one layer at a time
 # The terminal stays out of line mode for the whole run: between reads, a cooked tty would apply a backspace typed
 # while the screen draws to the keys still queued, and drop both. It also hands every ctrl key to the dashboard.
 TTY_WAS=$(stty -g 2>/dev/null)
-trap 'pv_remember >/dev/null 2>&1; printf "%s[?25h%s[?7h" "$E" "$E"; [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'stop_key_reader; pv_remember >/dev/null 2>&1; printf "%s[?25h%s[?7h" "$E" "$E"; [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null; rm -rf "$TMP"' EXIT
 trap 'exit 0' HUP TERM
 trap 'resize' WINCH
-# bash's read -n turns signals and literal-next back on, so the characters themselves are undefined: then ctrl-c,
-# ctrl-z, ctrl-y, ctrl-v, ctrl-o, ctrl-s and ctrl-t arrive as keys (dsusp and status exist only on BSD and macOS).
-raw_tty() {
-  stty -icanon -echo -ixon intr undef quit undef susp undef lnext undef discard undef 2>/dev/null
-  stty dsusp undef status undef 2>/dev/null
+# On a tty, Bash's read -n maps Return to LF and cannot tell it apart from Control-J.
+start_key_reader() {
+  stty -icanon -echo -isig -iexten -ixon -icrnl -inlcr 2>/dev/null
+  cat <&0 >"$TMP/keys" &
+  key_reader=$!
 }
-raw_tty
+stop_key_reader() {
+  [ -n "${key_reader:-}" ] || return 0
+  kill "$key_reader" 2>/dev/null
+  wait "$key_reader" 2>/dev/null
+  key_reader=''
+}
+mkfifo "$TMP/keys" && exec 7<>"$TMP/keys" || exit 1
+start_key_reader
 printf '%s[?25l%s[?7l' "$E" "$E" # hide the cursor; clip long lines instead of wrapping them
 
 # bash 4+ reads with a fractional timeout, so the spinner turns; the macOS bash 3.2 refreshes once a second.
@@ -2622,10 +2647,10 @@ peek
 stats_start
 for ((x = 0; x < ${#PV_name[@]}; x++)); do pv_start "$x"; done
 while :; do
-  if ((dirty)); then { ((NEW4)) && read -t 0; } || draw; else spin; fi
+  if ((dirty)); then { ((NEW4)) && read -t 0 -u 7; } || draw; else spin; fi
   k=''
   if [ -n "$pending" ]; then k=${pending:0:1} pending=${pending:1} # keys typed right after esc, never lost
-  elif ! IFS= read -rsn1 -t "$FRAME" k && [ -z "$k" ]; then # Bash can return a partial read on timeout
+  elif ! IFS= read -rn1 -d '' -u 7 -t "$FRAME" k && [ -z "$k" ]; then # Bash can return a partial read on timeout
     tick=$((tick + 1))
     stats_poll
     pv_action_poll
@@ -2647,17 +2672,17 @@ while :; do
   [ "$k" = $'\x03' ] || { resume_run=''; resume_selection=''; }
   if [ "$k" = "$E" ]; then # an arrow, or esc on its own: whatever followed that is not an arrow is a key of its own
     rest='' r2=''
-    IFS= read -rsn1 -t "$ESCWAIT" rest
-    if [ "$rest" = '[' ] || [ "$rest" = O ]; then IFS= read -rsn1 -t "$ESCWAIT" r2 && rest+=$r2; fi
+    IFS= read -rn1 -d '' -u 7 -t "$ESCWAIT" rest
+    if [ "$rest" = '[' ] || [ "$rest" = O ]; then IFS= read -rn1 -d '' -u 7 -t "$ESCWAIT" r2 && rest+=$r2; fi
     case $rest in
-      '[A') k=$'\x05' ;; '[B') k=$'\x0e' ;; '[C') k=RIGHT ;; '[D') k=LEFT ;; '[Z') k=BTAB ;;
+      '[A') k=UP ;; '[B') k=DOWN ;; '[C') k=RIGHT ;; '[D') k=LEFT ;; '[Z') k=BTAB ;;
       '[H' | OH) k=HOME ;; '[F' | OF) k=END ;;
       OP) k=F1 ;; OQ) k=F2 ;;
       '[1' | '[3' | '[4' | '[5' | '[6' | '[7' | '[8')
-        r2=''; IFS= read -rsn1 -t "$ESCWAIT" r2
+        r2=''; IFS= read -rn1 -d '' -u 7 -t "$ESCWAIT" r2
         case $rest:$r2 in
           '[1:1' | '[1:2')
-            r3=''; IFS= read -rsn1 -t "$ESCWAIT" r3
+            r3=''; IFS= read -rn1 -d '' -u 7 -t "$ESCWAIT" r3
             case $r2:$r3 in '1:~') k=F1 ;; '2:~') k=F2 ;; *) k=ESC pending="$rest$r2$r3$pending" ;; esac ;;
           *:~) k=$rest ;;
           *) k=ESC pending="$rest$r2$pending" ;;
@@ -2665,6 +2690,11 @@ while :; do
       '') k=ESC ;; *) k=ESC pending="$rest$pending" ;;
     esac
   fi
+  case $k in
+    "$down_control") k=DOWN ;;
+    "$up_control") k=UP ;;
+    $'\r' | $'\n') k=ENTER ;;
+  esac
   if [ "$mode" = help ]; then
     case $k in
       $'\t' | BTAB) if [ "$help_page" = keys ]; then help_page=states; else help_page=keys; fi ;;
@@ -2691,7 +2721,7 @@ while :; do
       HOME | '[1' | '[7') edit_pos=0 ;;
       END | '[4' | '[8') edit_pos=${#setting_draft} ;;
       ESC) back; continue ;;
-      '') enter; continue ;;
+      ENTER) enter; continue ;;
       $'\x03') exit 0 ;;
       *) if [[ $k = [[:print:]] ]]; then setting_draft="${setting_draft:0:edit_pos}$k${setting_draft:edit_pos}"; edit_pos=$((edit_pos + 1)); fi ;;
     esac
@@ -2711,8 +2741,8 @@ while :; do
         esac
       fi
       continue ;;
-    $'\x0e') step 1; continue ;; # ctrl-n, or ↓
-    $'\x05') step -1; continue ;; # ctrl-e, or ↑
+    DOWN) step 1; continue ;;
+    UP) step -1; continue ;;
     '[5' | '[6')
       if [ "$mode" = browse ] || [ "$mode" = actions ]; then
         dir=1; [ "$k" = '[5' ] && dir=-1
@@ -2720,7 +2750,7 @@ while :; do
       fi
       continue ;;
     ESC) back; continue ;;
-    '') case $mode in prompt) answer ;; confirm) back ;; *) enter ;; esac; continue ;;
+    ENTER) case $mode in prompt) answer ;; confirm) back ;; *) enter ;; esac; continue ;;
     $'\t') case $mode in browse | actions) switch_view 1 ;; esac; continue ;;
     BTAB) case $mode in browse | actions) switch_view -1 ;; esac; continue ;;
     RIGHT) [ "$mode" = browse ] && tab_actions; continue ;;
@@ -2772,11 +2802,11 @@ while :; do
       cur_sig='' auto_pick=1 top=0; build; peek
       [ "$view" != restore ] || stats_due=$((tick + 1))
       ;;
-    actions | agent) # one key each, and n e to move
+    actions | agent) # one key each, plus navigation
       [ "$k" = ' ' ] && k=space
       case $k in
-        n) step 1 ;;
-        e) step -1 ;;
+        "$nav_down") step 1 ;;
+        "$nav_up") step -1 ;;
         [123]) case $target in lane:*) answer_lane "${target#lane:}" "$k" && to_browse ;; esac ;;
         *) for ((i = 0; i < ${#I_kind[@]}; i++)); do [ "${I_kind[i]}" = act ] && [ "${I_key[i]}" = "$k" ] && { act "${I_ref[i]}"; break; }; done ;;
       esac

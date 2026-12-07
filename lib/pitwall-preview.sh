@@ -259,6 +259,7 @@ review_ack() (
   applied=$(tmux if-shell -F -t "$pane" "$guard" \
     "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; refresh-client -S; run-shell -b \"'$DIR/bin/pitwall' _route '$win'\"; display-message -p -t '$pane' 'ack #{@pitwall_since}'" 2>/dev/null) || return 0
   case $applied in 'ack '*) since=${applied#ack } ;; *) return 0 ;; esac
+  notify_island
   feature_use review-ack
   if [ "$seconds" = 10 ]; then feature_use review-ack-setting-10s; else feature_use review-ack-setting-other; fi
   case $since in '' | 0 | *[!0-9]*) return 0 ;; esac

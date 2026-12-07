@@ -18,6 +18,8 @@ Your agents tell me what they are doing through a hook. When you enable Automana
 
 > **Status:** pre-1.0, used every day with Claude Code, Codex and Hermes. Things can still change between releases.
 
+On macOS 14 and newer, [Pitwall Island](macos/README.md) brings your tmux workspace to the MacBook notch. Click it to find agent lanes and tabs, see what needs your attention, and check cached usage limits.
+
 ## Quick start
 
 You need tmux 3.2 or newer. The installer uses python3 to edit your agents' settings safely.
@@ -58,6 +60,10 @@ ln -s "$PWD/pitwall/bin/pitwall" ~/.local/bin/pitwall
 
 Then add `run-shell ~/.tmux/plugins/pitwall/pitwall.tmux` to your tmux config, reload it, and continue from step 3.
 </details>
+
+### Open Island on macOS
+
+After setting up Pitwall in tmux, run `pitwall island` from the tmux server you want to use. The first launch builds the native app with Swift 6 or newer. Click the notch to open it. On a display without a notch, click the capsule below the menu bar. [Install, configure and troubleshoot Island](macos/README.md).
 
 ## The keys to remember
 
@@ -209,14 +215,14 @@ When results continue offscreen, the line above the shortcuts shows how many are
 | --- | --- |
 | *type* | Find lanes, workspaces, actions, commands and rows that plugins include in the main search. Name an action and a lane, like `rename ait` or `diff website`, and that action comes first, ready for `⏎`. `//rate limit` searches what the lanes printed, on `⏎` |
 | `F1` `F2` | Find requests or unread results across workspaces. Each shortcut appears in Lanes when the search is empty and there are matches. Esc clears the filter. |
-| `ctrl-n` `ctrl-e` | Down, up (the arrows too) |
+| `ctrl-j` `ctrl-k` | Down, up on QWERTY. Colemak uses `ctrl-n` / `ctrl-e`. The arrows work in both layouts. |
 | `Page Up` `Page Down` | Move by a screen of results, keeping the current search |
 | `⏎` | Go to the lane · switch to the workspace · a plugin row's first action · run the action |
 | `ctrl` + key | An action on the lane under the cursor, at once, even mid-search: `ctrl-d` the worktree's diff in lumen · `ctrl-o` nvim in its folder · `ctrl-g` lazygit · `ctrl-p` its PR · `ctrl-s` write to the agent · `ctrl-w` move to a workspace · `ctrl-r` rename · `ctrl-v` select (the search stays, to pick several) · `ctrl-t` new gwm worktree · `ctrl-y` copy the resume command · `ctrl-x` close, after a `y` |
 | `1` `2` `3` | Answer the lane under the cursor when it asks (with the search empty) |
 | `space` | Read the lane's whole output, in `less` (with the search empty) |
 | `*` | Add or remove the highlighted lane from Favorites. Use it with an empty search or in the lane's actions (`→`). Favorites appear first in both groupings and among matching lanes in search. The star stays with the tmux pane until you remove it or close the pane. |
-| `→` | Every action on what is under the cursor, each on one key (and `n` `e` to move): `k` mark a completion as read · `D` the branch's diff against its base · `M` move and go there · `a` new lane (claude, codex, hermes) · `i` interrupt · `R` restart on the same session |
+| `→` | Show available actions. Move with `j` / `k` on QWERTY or `n` / `e` on Colemak. Use `K` on QWERTY or `k` on Colemak to mark a completion as read. |
 | `undo` | Type it: the command that puts the tabs of the last move back |
 | `tab` `shift-tab` | Next and previous tab (Lanes, Settings, Plugins) |
 | `ctrl-f` | Lanes by workspace, or by state (working, idle, gone), remembered for the next time |
@@ -280,6 +286,7 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 | `pitwall doctor` | What is missing |
 | `pitwall demo [stop]` | A throwaway server with fake lanes |
 | `pitwall keys` | Dashboard and tmux shortcuts |
+| `pitwall island [--check\|--restart\|--stop]` | Open or manage the native macOS workspace |
 
 ### Feature usage
 
@@ -293,13 +300,16 @@ Review records the time from completion to automatic acknowledgement in seconds 
 
 Set these in your tmux config before the plugin line. Preferences saved in Settings take precedence on startup.
 
+Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall settings keyboard-layout colemak` to use Colemak in both the dashboard and Island. The same command with `qwerty` restores the default layout.
+
 | Option | Default | Does |
 | --- | --- | --- |
 | `@pitwall-key-dashboard` · `-next` · `-restore` | `Space` · `a` · `R` | The keys after `prefix` |
+| `@pitwall-keyboard-layout` | `qwerty` | Navigation keys in the dashboard and Island. Set to `colemak` for `n` / `e`. |
 | `@pitwall-layout` | `inline` | `tabs` for the layout above |
 | `@pitwall-system` | `off` | The machine's numbers on the bottom line (tabs layout) |
 | `@pitwall-system-interval` | `5` | Seconds between readings |
-| `@pitwall-quota` | `on` | Usage limits in the status line |
+| `@pitwall-quota` | `on` | Cached usage limits in the status line and Island |
 | `@pitwall-codexbar` | the CLI inside CodexBar.app | Path to `CodexBarCLI` |
 | `@pitwall-urgent-after` | `600` | Seconds of asking before a lane turns red; `0` turns it off |
 | `@pitwall-idle-after` | `900` | Seconds of inactivity before a quiet tab moves to Idle in Automanaged |
@@ -343,6 +353,9 @@ flowchart LR
   tmux --> status["status line<br/>formats only"]
   tmux --> dash["bin/pitwall-dash<br/>popup"]
   tmux --> cli["bin/pitwall<br/>ls · peek · next"]
+  cli -- snapshot --> island["Pitwall Island<br/>macOS notch"]
+  island -- actions --> cli
+  tmux -- tabs and usage --> island
   visit(["you visit a lane"]) -- "tmux hook" --> tmux
 ```
 
@@ -356,7 +369,7 @@ What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Develop
 
-`test/run.sh` runs every check on a throwaway tmux server and never touches yours. [AGENTS.md](AGENTS.md) has the rules for changing me.
+`test/run.sh` runs the tmux integration checks on a throwaway server. On macOS, `swift test --package-path macos` runs the native tests and `pitwall island --build-only` builds the app bundle. [AGENTS.md](AGENTS.md) has the rules for changing me.
 
 Releases follow [Conventional Commits](https://www.conventionalcommits.org): release-please keeps a release PR open with the next version and its changelog, and merging it tags the release. `pitwall --version` prints what you run.
 
