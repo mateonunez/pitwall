@@ -275,7 +275,7 @@ for h in after-new-window after-split-window window-unlinked; do tmux set-hook -
 tmux set-hook -gw 'window-renamed[77]' "$SAVE" \; set-hook -gp 'pane-exited[77]' "$SAVE" # a window's and a pane's own hooks
 [ "$(tmux show -gv renumber-windows)" = on ] && tmux run-shell -b "'$DIR/bin/pitwall' _reindex"
 
-# Board and jump. Not choose-tree: its j/k are compiled into tmux, and navigation here is Colemak (n/e).
+# Board and jump. The dashboard owns its navigation keys so it can also support Colemak.
 # The dashboard wants a bash that reads with sub-second timeouts; the macOS /bin/bash 3.2 only manages whole seconds.
 BASH_BIN=bash
 for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do [ -x "$b" ] && BASH_BIN=$b && break; done

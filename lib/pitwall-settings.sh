@@ -52,6 +52,13 @@ settings_set() {
   else tmux set -g -- "$option" "$value"; fi
 }
 
+settings_write() {
+  mkdir -p "$SETTINGS" || return 1
+  [ ! -d "$SETTINGS/$key" ] || { echo 'The settings file is a directory.' >&2; return 1; }
+  temp=$(mktemp "$SETTINGS/.setting.XXXXXX") || return 1
+  printf '%s\n' "$value" >"$temp" && mv -f "$temp" "$SETTINGS/$key"
+}
+
 review_restart_visible() {
   tmux list-clients -F '#{window_id}' | sort -u | while IFS= read -r window; do
     review_start "$window" reset
@@ -117,11 +124,24 @@ cmd_settings() (
   settings_spec "$key" || { echo "Unknown setting: $key" >&2; return 1; }
   settings_option "$key"
   if [ "$#" -eq 1 ]; then
-    value=$(tmux show -gqv "$option")
+    if [ "$key" = keyboard-layout ]; then
+      value=$(tmux show -gqv "$option" 2>/dev/null || true)
+      if [ -z "$value" ] && [ -f "$SETTINGS/$key" ]; then IFS= read -r value <"$SETTINGS/$key" || true; fi
+      settings_valid || value=$default
+    else
+      value=$(tmux show -gqv "$option")
+    fi
     printf '%s\n' "${value:-$default}"
     return
   fi
   value=$2
+  if [ "$key" = keyboard-layout ] && ! tmux display -p '#{pid}' >/dev/null 2>&1; then
+    settings_valid || { echo "Enter a valid $kind value." >&2; return 1; }
+    temp=''
+    trap '[ -z "$temp" ] || rm -f "$temp"' EXIT
+    settings_write
+    return
+  fi
   tmux wait-for -L pitwall-settings || return 1
   temp=''
   trap '[ -z "$temp" ] || rm -f "$temp"; tmux wait-for -U pitwall-settings 2>/dev/null' EXIT
@@ -138,11 +158,7 @@ cmd_settings() (
       *) echo 'That prefix key already has a binding.' >&2; return 1 ;;
     esac
   fi
-  mkdir -p "$SETTINGS"
-  [ ! -d "$SETTINGS/$key" ] || { echo 'The settings file is a directory.' >&2; return 1; }
-  temp=$(mktemp "$SETTINGS/.setting.XXXXXX")
-  printf '%s\n' "$value" >"$temp"
-  mv -f "$temp" "$SETTINGS/$key"
+  settings_write || return 1
   settings_set
   settings_apply
 )

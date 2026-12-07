@@ -19,10 +19,22 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq tmux
       - name: Syntax
         run: |
-          for script in pitwall.tmux bin/pitwall bin/pitwall-hook bin/pitwall-tick bin/pitwall-sys lib/pitwall-features.sh lib/pitwall-preview.sh lib/pitwall-settings.sh test/run.sh; do
+          for script in pitwall.tmux bin/pitwall bin/pitwall-hook bin/pitwall-tick bin/pitwall-sys lib/pitwall-features.sh lib/pitwall-preview.sh lib/pitwall-settings.sh macos/run.sh test/run.sh; do
             sh -n "$script" || exit 1
           done
           bash -n bin/pitwall-dash
           python3 -m py_compile bin/pitwall-stats bin/pitwall-quota bin/pitwall-usage lib/pitwall_panel.py plugins/opentimeline/bin/opentimeline test/panels.py
       - name: Checks
         run: test/run.sh
+
+  island:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test and build the native workspace
+        run: |
+          bin/pitwall island --check
+          swift test --package-path macos
+          bin/pitwall island --build-only

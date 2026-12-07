@@ -1,0 +1,131 @@
+import Foundation
+import Testing
+@testable import PitwallIsland
+
+@Test func usesTheSameKeyboardLayoutAsTmuxAndFallsBackToTheSavedPreference() {
+    let active = PitwallSnapshot.snapshot(lanes: [], metadata: "server\t12:34\t\tcolemak")
+    let saved = PitwallSnapshot.snapshot(lanes: [], metadata: "server\t12:34\t\t", defaultLayout: .colemak)
+    let standard = PitwallSnapshot.snapshot(lanes: [], metadata: "server\t12:34\t")
+
+    #expect(active.navigationLayout.offset(for: "n") == 1)
+    #expect(active.navigationLayout.offset(for: "e") == -1)
+    #expect(active.navigationLayout.offset(for: "j") == nil)
+    #expect(saved.navigationLayout == .colemak)
+    #expect(standard.navigationLayout.offset(for: "j") == 1)
+    #expect(standard.navigationLayout.offset(for: "k") == -1)
+    #expect(standard.navigationLayout.offset(for: "e") == nil)
+}
+
+@Test func reportsAttentionAndRunningSessionsInOrder() throws {
+    let rows = [
+        ("idle", false, false), ("gone", false, false), ("done", true, false),
+        ("working", false, false), ("done", false, true), ("asking", false, false),
+    ]
+    let json: [[String: Any]] = rows.enumerated().map { index, row in
+        ["id": "%\(index)", "state": row.0, "monitoring": row.1, "failed": row.2,
+         "session": "studio", "window": "build", "harness": "codex", "task": "Review changes"]
+    }
+    let lanes = try JSONDecoder().decode([Lane].self, from: JSONSerialization.data(withJSONObject: json))
+    let snapshot = PitwallSnapshot(lanes: lanes, quotas: [], server: nil)
+
+    #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
+    #expect(snapshot.attention == 2)
+    #expect(snapshot.active == 2)
+}
+
+@Test func readsCachedWindowsAndExcludesExpiredUsageFromTheCapsule() {
+    let quotas = Quota.parse("codex:wk:40:250:ok claude:wk:36:300:short claude:5h:97:100:ok bogus codex:5h:120:0:ok")
+    let snapshot = PitwallSnapshot(lanes: [], quotas: quotas, server: nil)
+
+    #expect(quotas.map(\.id) == ["codex:wk", "claude:5h", "claude:wk"])
+    #expect(quotas.last?.aheadOfPace == true)
+    #expect(snapshot.highestQuota(at: Date(timeIntervalSince1970: 80))?.id == "claude:5h")
+    #expect(snapshot.highestQuota(at: Date(timeIntervalSince1970: 100))?.id == "codex:wk")
+    #expect(snapshot.highestQuota(at: Date(timeIntervalSince1970: 300)) == nil)
+    #expect(Quota.parse("codex:5h:0:0:ok").first?.reset == nil)
+}
+
+@MainActor
+@Test func selectionTracksPaneAcrossStateChanges() {
+    let waiting = Lane(id: "%1", state: "asking", session: "work", window: "one",
+                       harness: "codex", task: "Review", monitoring: nil, failed: nil)
+    let working = Lane(id: "%2", state: "working", session: "work", window: "two",
+                       harness: "codex", task: "Build", monitoring: nil, failed: nil)
+    let finished = Lane(id: "%1", state: "done", session: "work", window: "one",
+                        harness: "codex", task: "Review", monitoring: nil, failed: nil)
+    let model = IslandModel()
+    model.snapshot = PitwallSnapshot(lanes: [waiting, working], quotas: [], server: nil)
+    #expect(model.selectedItem?.id == waiting.id)
+    #expect(model.move(by: 1))
+    #expect(model.selectedItem?.id == working.id)
+
+    model.snapshot = PitwallSnapshot(lanes: [finished, working], quotas: [], server: nil)
+    #expect(model.selectedItem?.id == working.id)
+    #expect(model.move(by: 1))
+    #expect(model.selectedItem?.id == finished.id)
+}
+
+@MainActor
+@Test func findsOriginalProjectsAndShellTabsAndCyclesPendingLanes() {
+    let waiting = Lane(id: "%1", state: "asking", session: "needs-you", window: "café",
+                       harness: "codex", task: "Review", monitoring: nil, failed: nil,
+                       question: "Approve write?", tab: "$1:@1", origin: "mate")
+    let review = Lane(id: "%2", state: "done", session: "review", window: "dotfiles",
+                      harness: "claude", task: "Update config", monitoring: nil, failed: nil,
+                      favorite: true, tab: "$2:@2")
+    let snapshot = PitwallSnapshot.snapshot(lanes: [waiting, review], metadata: """
+        server\t95:123\tcodex:wk:40:250:ok
+        tab\t$1:@1\tneeds-you\tcodex\tcafé
+        tab\t$3:@5\tmate\tzsh\tterminal
+        tab\t$3:@6\tmate\tzsh\tconfig
+        active\t%1
+        """)
+    let model = IslandModel()
+    model.snapshot = snapshot
+
+    #expect(snapshot.next?.id == "%2")
+    #expect(model.results.map(\.id) == ["%2", "%1", "$3:@5", "$3:@6"])
+    model.query = "CONFIG"
+    #expect(model.results.map(\.id) == ["$3:@6", "%2"])
+    model.query = "MATE cafe approve"
+    #expect(model.results.map(\.id) == ["%1"])
+    model.query = "mate zsh"
+    #expect(model.selectedItem?.id == "$3:@5")
+    model.setScope(.review)
+    #expect(model.results.isEmpty)
+    model.query = ""
+    #expect(model.selectedItem?.id == "%2")
+    model.setScope(.needsYou)
+    #expect(model.selectedItem?.id == "%1")
+}
+
+@MainActor
+@Test func findsRecoverableRecordsByTheirOriginalFolder() {
+    let rows = SavedLane.parse("grok\tsaved-1\t/tmp/A project\tmate\t0\tarchived\t0\t1\t12\ninvalid")
+    let model = IslandModel()
+    model.recovery = .success(rows)
+    model.setScope(.recover)
+    model.query = "project grok"
+    #expect(model.results.map(\.id) == ["saved:saved-1"])
+    model.restoreCandidate = rows.first
+    model.query = "missing"
+    #expect(model.results.isEmpty)
+    #expect(model.restoreCandidate == nil)
+}
+
+@Test func countsLinkedAgentPanesOnce() {
+    let first = Lane(id: "%1", state: "asking", session: "one", window: "shared",
+                     harness: "codex", task: "Review", monitoring: nil, failed: nil, tab: "$1:@1")
+    let link = Lane(id: "%1", state: "asking", session: "two", window: "shared",
+                    harness: "codex", task: "Review", monitoring: nil, failed: nil, tab: "$2:@1")
+    let snapshot = PitwallSnapshot.snapshot(lanes: [first, link], metadata: """
+        server\t95:123\t
+        tab\t$1:@1\tone\tcodex\tshared
+        tab\t$2:@1\ttwo\tcodex\tshared
+        active\t%1
+        """)
+
+    #expect(snapshot.items.map(\.id) == ["%1"])
+    #expect(snapshot.attention == 1)
+    #expect(snapshot.next == nil)
+}

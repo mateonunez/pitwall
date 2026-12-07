@@ -799,6 +799,51 @@ $B set -p -t lab:gamma @pitwall_transcript "$TRANSCRIPT"
 BASH_BIN=bash # the dashboard runs on the bash pitwall.tmux would pick
 for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do [ -x "$b" ] && BASH_BIN=$b && break; done
 touch "$PLUG/demo/loading" "$PLUG/demo/first-page"
+QB_SOCKET=$($B display -p '#{socket_path}')
+eq "QWERTY is the default navigation layout" \
+  "$(TMUX="$QB_SOCKET,0,0" "$ROOT/bin/pitwall" settings keyboard-layout)" qwerty
+keyboard_config="$XDG_CONFIG_HOME/keyboard-test"
+keyboard_offline() {
+  TMUX="$keyboard_config/offline.sock,0,0" XDG_CONFIG_HOME="$keyboard_config" "$ROOT/bin/pitwall" settings keyboard-layout "$@"
+}
+keyboard_offline colemak
+eq "keyboard layout can be configured before tmux starts" "$(keyboard_offline)" colemak
+eq "invalid keyboard layout leaves the saved preference intact" \
+  "$(keyboard_offline invalid >/dev/null 2>&1 || keyboard_offline)" colemak
+$B new-session -d -s qwerty-ui -x 150 -y 45 \
+  "env TERM=xterm-256color PITWALL_FROM='$($B display -p -t '=lab:alpha' '#{pane_id}')' '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
+qwerty_screen() { $B capture-pane -p -t qwerty-ui; }
+i=0
+while ! qwerty_screen | grep -q '▌.*alpha' && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+qwerty_before=$(qwerty_screen | grep '▌' | head -1)
+$B send-keys -t qwerty-ui C-j
+i=0
+while [ "$(qwerty_screen | grep '▌' | head -1)" = "$qwerty_before" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+qwerty_after=$(qwerty_screen | grep '▌' | head -1)
+eq "QWERTY Control-J moves instead of opening the highlighted pane" \
+  "$(test -n "$qwerty_after" && test "$qwerty_after" != "$qwerty_before" && echo moved)" moved
+$B send-keys -t qwerty-ui C-k
+i=0
+while [ "$(qwerty_screen | grep '▌' | head -1)" != "$qwerty_before" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "QWERTY Control-K returns to the previous row" "$(qwerty_screen | grep '▌' | head -1)" "$qwerty_before"
+$B send-keys -t qwerty-ui Right
+i=0
+while ! qwerty_screen | grep -q 'ACTIONS ON ALPHA' && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+qwerty_action=$(qwerty_screen | grep '▌' | head -1)
+$B send-keys -t qwerty-ui j
+i=0
+while [ "$(qwerty_screen | grep '▌' | head -1)" = "$qwerty_action" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "QWERTY J moves within the actions menu" \
+  "$(qwerty_screen | grep '▌' | grep -c 'Answer:')" 1
+$B send-keys -t qwerty-ui k
+i=0
+while [ "$(qwerty_screen | grep '▌' | head -1)" != "$qwerty_action" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "QWERTY K moves back within the actions menu" "$(qwerty_screen | grep '▌' | head -1)" "$qwerty_action"
+$B send-keys -t qwerty-ui Enter
+i=0
+while $B has-session -t '=qwerty-ui' 2>/dev/null && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "Return still runs the highlighted QWERTY action" "$($B has-session -t '=qwerty-ui' 2>/dev/null || echo closed)" closed
+$B set -g @pitwall-keyboard-layout colemak
 $B new-session -d -s ui -x 150 -y 45 "env TERM=xterm-256color '$BASH_BIN' '$ROOT/bin/pitwall-dash'"
 screen() { $B capture-pane -p -t ui; }
 until_screen() { # until_screen <grep pattern> [absent]: wait up to 4 s for the screen to show (or lose) it
@@ -1139,6 +1184,70 @@ eq "a missing workspace never falls back to a prefix or the global list" \
   "$(scoped_pitwall ls --workspace scop --json >/dev/null 2>&1 && echo leaked || echo refused)" refused
 empty_output=$(scoped_pitwall ls --workspace scope --root "$SAVED_REPO" --json)
 eq "a loaded workspace with no matches returns an empty list successfully" "$? $empty_output" '0 []'
+
+# The island acts from outside tmux, by pane id on the server it observed.
+platform="$RECOVERY_STATE/island-platform"
+mkdir -p "$platform"
+printf '%s\n' '#!/bin/sh' 'echo Linux' >"$platform/uname"
+printf '%s\n' '#!/bin/sh' 'echo 13.6' >"$platform/sw_vers"
+chmod +x "$platform/uname" "$platform/sw_vers"
+eq "Island rejects Linux before looking for Swift" \
+  "$(PATH="$platform:$PATH" "$ROOT/bin/pitwall" island --check 2>&1)" 'pitwall island: requires macOS 14 or newer.'
+printf '%s\n' '#!/bin/sh' 'echo Darwin' >"$platform/uname"
+eq "Island rejects an older macOS before looking for Swift" \
+  "$(PATH="$platform:$PATH" "$ROOT/bin/pitwall" island --check 2>&1)" 'pitwall island: requires macOS 14 or newer (found 13.6).'
+ISLAND_TARGET=$($B display -p -t '=scope:personal' '#{pane_id}')
+ISLAND_SERVER=$($B display -p '#{pid}:#{start_time}')
+$B set -p -t '=scope:outsider' @pitwall_question "$(printf 'Check "preview"\r before opening')"
+eq "the JSON snapshot includes its generation and decodes questions with control characters" \
+  "$(scoped_pitwall ls --json | python3 -c 'import json,sys;r=json.load(sys.stdin);print(next(x for x in r if x["window"]=="outsider" and x["question"].startswith("Check"))["server"])')" \
+  "$ISLAND_SERVER"
+eq "desktop restore refuses a stale tmux generation before opening anything" \
+  "$(scoped_pitwall restore --one s-saved-b --server '1:1' 2>&1) $($B list-panes -a -F '#{@pitwall_session}' | grep -c s-saved-b)" \
+  'The tmux server changed or is unavailable. Refresh before resuming. 0'
+scoped_pitwall _island-feature island-open
+( export PITWALL_FEATURE_USAGE=off; scoped_pitwall _island-feature island-open )
+$B set -g @pitwall-feature-usage off
+scoped_pitwall _island-feature island-open
+$B set -gu @pitwall-feature-usage
+eq "Island counts explicit events and honors both telemetry opt-outs" \
+  "$(scoped_pitwall features | awk '$1 == "island-open" {print $NF}')" 1
+printf '%s\n' '#!/bin/sh' 'echo off' >"$platform/tmux"
+chmod +x "$platform/tmux"
+( unset TMUX; PATH="$platform:$PATH" XDG_STATE_HOME="$RECOVERY_STATE" PITWALL_FROM_ISLAND=1 "$ROOT/bin/pitwall" _feature visit-lane )
+eq "Island backend actions honor tmux telemetry settings outside an attached shell" \
+  "$(scoped_pitwall features | awk '$1 == "visit-lane" {print $NF}')" 0
+eq "Island rejects feature payloads that could contain user data" \
+  "$(scoped_pitwall _island-feature 'secret search' >/dev/null 2>&1 && echo accepted || echo refused)" refused
+eq "island navigation needs an attached terminal" \
+  "$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" 2>&1)" 'Attach a terminal to this tmux server first.'
+I="tmux -L pitwall-island-client-$$"
+$I -f /dev/null new-session -d -s observer "unset TMUX; TERM=xterm-256color exec $B attach -t '=scope-neighbor'"
+i=0
+while [ -z "$($B list-clients -F '#{client_pid}')" ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "a stale island server identity cannot change the active pane" \
+  "$(scoped_pitwall go --pane "$ISLAND_TARGET" '1:1' 2>&1) $($B list-clients -F '#{client_session}')" \
+  'This lane or its terminal is no longer available. scope-neighbor'
+island_pid=$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER")
+eq "the island selects the exact pane and returns its terminal process" \
+  "$($B list-clients -F '#{client_pid}:#{pane_id}')" "$island_pid:$ISLAND_TARGET"
+island_tab=$($B new-window -dP -F '#{session_id}:#{window_id}' -t '=scope-neighbor:' -n 'shell; daily')
+eq "a desktop tab target keeps the intended workspace and tab" \
+  "$(scoped_pitwall go --tab "$island_tab" "$ISLAND_SERVER") $($B list-clients -F '#{session_id}:#{window_id}')" \
+  "$island_pid $island_tab"
+eq "an unlinked desktop tab cannot fall back to another workspace" \
+  "$(scoped_pitwall go --tab "${island_tab%%:*}:${island_tab#*:}0" "$ISLAND_SERVER" 2>&1) $($B list-clients -F '#{session_id}:#{window_id}')" \
+  "This tab or its terminal is no longer available. $island_tab"
+outside=$($B display -p -t '=scope:outsider' '#{pane_id}')
+eq "desktop next starts from the attached client's current pane" \
+  "$(scoped_pitwall go --next "$ISLAND_SERVER") $($B list-clients -F '#{pane_id}')" "$island_pid $outside"
+$I new-window -d "unset TMUX; TERM=xterm-256color exec $B attach -t '=scope-neighbor'"
+i=0
+while [ "$($B list-clients -F '#{client_pid}' | wc -l)" -lt 2 ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
+eq "the island asks for an unambiguous attached terminal" \
+  "$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" 2>&1)" \
+  'More than one terminal is attached. Open the lane from Pitwall in tmux.'
+$I kill-server
 $B kill-server
 
 # --- feature preview: Settings, opt-in routing and session labels ---------------------------------------------
@@ -1766,5 +1875,10 @@ eq "after returning to rest the visible result starts a fresh acknowledgement" \
   "$($B display -p -t "$resume_pane" '#{@pitwall_state} #{@pitwall_reviewed}')" 'idle 1'
 $WATCH kill-server
 $B kill-server
+
+if [ "$(uname -s)" = Darwin ] && xcode-select -p >/dev/null 2>&1 &&
+  swift --version 2>/dev/null | grep -Eq 'Swift version ([6-9]|[0-9]{2,})\.'; then
+  swift test --package-path "$ROOT/macos" || fail=1
+fi
 
 exit $fail

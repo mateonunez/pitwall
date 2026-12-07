@@ -18,6 +18,8 @@ Your agents tell me what they are doing through a hook. When you enable Automana
 
 > **Status:** pre-1.0, used every day with Claude Code, Codex and Hermes. Things can still change between releases.
 
+On macOS 14 and newer, run `pitwall island` to search your tmux workspace, triage agent lanes and check limits from the notch. [Pitwall Island setup and shortcuts](macos/README.md).
+
 ## Quick start
 
 You need tmux 3.2 or newer. The installer uses python3 to edit your agents' settings safely.
@@ -209,14 +211,14 @@ When results continue offscreen, the line above the shortcuts shows how many are
 | --- | --- |
 | *type* | Find lanes, workspaces, actions, commands and rows that plugins include in the main search. Name an action and a lane, like `rename ait` or `diff website`, and that action comes first, ready for `⏎`. `//rate limit` searches what the lanes printed, on `⏎` |
 | `F1` `F2` | Find requests or unread results across workspaces. Each shortcut appears in Lanes when the search is empty and there are matches. Esc clears the filter. |
-| `ctrl-n` `ctrl-e` | Down, up (the arrows too) |
+| `ctrl-j` `ctrl-k` | Down, up on QWERTY. Colemak uses `ctrl-n` / `ctrl-e`. The arrows work in both layouts. |
 | `Page Up` `Page Down` | Move by a screen of results, keeping the current search |
 | `⏎` | Go to the lane · switch to the workspace · a plugin row's first action · run the action |
 | `ctrl` + key | An action on the lane under the cursor, at once, even mid-search: `ctrl-d` the worktree's diff in lumen · `ctrl-o` nvim in its folder · `ctrl-g` lazygit · `ctrl-p` its PR · `ctrl-s` write to the agent · `ctrl-w` move to a workspace · `ctrl-r` rename · `ctrl-v` select (the search stays, to pick several) · `ctrl-t` new gwm worktree · `ctrl-y` copy the resume command · `ctrl-x` close, after a `y` |
 | `1` `2` `3` | Answer the lane under the cursor when it asks (with the search empty) |
 | `space` | Read the lane's whole output, in `less` (with the search empty) |
 | `*` | Add or remove the highlighted lane from Favorites. Use it with an empty search or in the lane's actions (`→`). Favorites appear first in both groupings and among matching lanes in search. The star stays with the tmux pane until you remove it or close the pane. |
-| `→` | Every action on what is under the cursor, each on one key (and `n` `e` to move): `k` mark a completion as read · `D` the branch's diff against its base · `M` move and go there · `a` new lane (claude, codex, hermes) · `i` interrupt · `R` restart on the same session |
+| `→` | Show available actions. Move with `j` / `k` on QWERTY or `n` / `e` on Colemak. Use `K` on QWERTY or `k` on Colemak to mark a completion as read. |
 | `undo` | Type it: the command that puts the tabs of the last move back |
 | `tab` `shift-tab` | Next and previous tab (Lanes, Settings, Plugins) |
 | `ctrl-f` | Lanes by workspace, or by state (working, idle, gone), remembered for the next time |
@@ -293,9 +295,12 @@ Review records the time from completion to automatic acknowledgement in seconds 
 
 Set these in your tmux config before the plugin line. Preferences saved in Settings take precedence on startup.
 
+Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall settings keyboard-layout colemak` to use Colemak in both the dashboard and Island. The same command with `qwerty` restores the default layout.
+
 | Option | Default | Does |
 | --- | --- | --- |
 | `@pitwall-key-dashboard` · `-next` · `-restore` | `Space` · `a` · `R` | The keys after `prefix` |
+| `@pitwall-keyboard-layout` | `qwerty` | Navigation keys in the dashboard and Island. Set to `colemak` for `n` / `e`. |
 | `@pitwall-layout` | `inline` | `tabs` for the layout above |
 | `@pitwall-system` | `off` | The machine's numbers on the bottom line (tabs layout) |
 | `@pitwall-system-interval` | `5` | Seconds between readings |

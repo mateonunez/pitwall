@@ -38,6 +38,7 @@ feature-usage	off,on	on	Metrics and privacy	Local feature counts	Record which Pi
 prices	file	-	Metrics and privacy	Model prices	Edit local model prices per million tokens. Each line lists model prefix, input, output, cache write and cache read.
 toast	off,on	on	Notifications	Lane notifications	Show a short tmux message when a lane asks a question or finishes.
 urgent-after	seconds	600	Notifications	Urgency threshold	Seconds before a new request turns urgent. Enter 0 to disable urgency.
+keyboard-layout	qwerty,colemak	qwerty	Keyboard shortcuts	Navigation layout	QWERTY uses J/K to move down/up. Colemak uses N/E. Both the dashboard and Island use this setting.
 key-dashboard	key	Space	Keyboard shortcuts	Open dashboard	tmux key after the prefix. Example C-Space.
 key-next	key	a	Keyboard shortcuts	Next lane needs you	tmux key after the prefix for cycling through lanes that need you.
 key-restore	key	R	Keyboard shortcuts	Restore saved lanes	tmux key after the prefix for opening the restore picker.
