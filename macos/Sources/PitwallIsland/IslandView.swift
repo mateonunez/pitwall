@@ -13,12 +13,14 @@ struct IslandView: View {
     let selectScope: (IslandModel.Scope) -> Void
     let resume: (SavedLane) -> Void
     let refresh: () -> Void
-    let toggleShortcut: () -> Void
+    let showOptions: () -> Void
+    let setShortcut: (Bool) -> Void
 
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable {
-        case search, row(WorkspaceItem.ID), collapse, next, refresh, clear, scope(IslandModel.Scope), cancelRestore, resume
+        case search, row(WorkspaceItem.ID), collapse, options, next, refresh, clear, scope(IslandModel.Scope)
+        case cancelRestore, resume
     }
 
     private let background = Color(red: 10 / 255, green: 10 / 255, blue: 10 / 255)
@@ -82,7 +84,7 @@ struct IslandView: View {
                             Text("\(quota.percent)%").foregroundStyle(tint(quota))
                         }
                     } else {
-                        Text("No limits").foregroundStyle(muted).font(mono(10))
+                        Text("No usage data").foregroundStyle(muted).font(mono(10))
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -136,8 +138,8 @@ struct IslandView: View {
                 Text("Workspace").font(mono(15, bold: true))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if model.scope != .recover, let snapshot, snapshot.next != nil {
-                    Button { next(snapshot.server) } label: {
+                if model.scope != .recover, snapshot?.next != nil {
+                    Button { activate(.next) } label: {
                         Label("Next", systemImage: "arrow.right.to.line")
                             .font(mono(11, bold: true))
                             .foregroundStyle(amber)
@@ -151,7 +153,7 @@ struct IslandView: View {
                     .disabled(model.opening)
                     .help("Open the next lane waiting for you or ready for review (Command-Return)")
                 }
-                Button(action: refresh) {
+                Button { activate(.refresh) } label: {
                     if model.refreshing {
                         ProgressView().controlSize(.mini).frame(width: 26, height: 24)
                     } else {
@@ -167,7 +169,18 @@ struct IslandView: View {
                 .disabled(model.refreshing || model.opening)
                 .accessibilityLabel(model.refreshing ? "Refreshing workspace" : "Refresh workspace")
                 .help("Refresh workspace (Command-R)")
-                Button(action: toggle) {
+                Button { activate(.options) } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                        .background(surface, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .focusable()
+                .focused($focus, equals: .options)
+                .accessibilityLabel("Pitwall options")
+                .help("Pitwall options")
+                Button { activate(.collapse) } label: {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 10, weight: .semibold))
                         .frame(width: 26, height: 24)
@@ -198,11 +211,14 @@ struct IslandView: View {
             footer
         }
         .onAppear { focus = .search }
+        .onReceive(model.focusSteps) { stepFocus(forward: $0) }
+        .onReceive(model.activateFocus) { if let focus { activate(focus) } }
         .onChange(of: model.scope) { focus = .search }
         .onChange(of: model.restoreCandidate) { _, candidate in
             focus = candidate == nil ? .search : .cancelRestore
         }
         .onChange(of: focus) { _, current in
+            model.buttonFocused = current != nil && current != .search
             switch current {
             case .row(let id):
                 model.selectedID = id
@@ -216,9 +232,61 @@ struct IslandView: View {
         .onChange(of: model.selectedID) { _, id in
             if case let .row(focused) = focus, focused != id { focus = .search }
         }
+        .onChange(of: model.controlFocused) { _, controlFocused in
+            guard !controlFocused else { return }
+            switch focus {
+            case .search, .row, nil: break
+            default: focus = .search
+            }
+        }
         .padding(.horizontal, 17)
         .padding(.top, attached ? 6 : 12)
         .padding(.bottom, 16)
+    }
+
+    private func stepFocus(forward: Bool) {
+        var stops: [Focus]
+        if model.restoreCandidate != nil {
+            stops = [.cancelRestore]
+            if snapshot?.server != nil, !model.opening { stops.append(.resume) }
+        } else {
+            // Arrow keys navigate the result list. Tab enters or leaves it in one step.
+            stops = [.search]
+            if !model.query.isEmpty { stops.append(.clear) }
+            stops += IslandModel.Scope.allCases.map(Focus.scope)
+            if let item = model.selectedItem, !model.opening { stops.append(.row(item.id)) }
+            if model.scope != .recover, snapshot?.next != nil, !model.opening { stops.append(.next) }
+            if !model.refreshing, !model.opening { stops.append(.refresh) }
+            stops += [.options, .collapse]
+        }
+        let current = focus.flatMap { stops.firstIndex(of: $0) } ?? (forward ? -1 : 0)
+        focus = stops[(current + (forward ? 1 : -1) + stops.count) % stops.count]
+    }
+
+    private func activate(_ target: Focus) {
+        switch target {
+        case .search: break
+        case .clear:
+            model.query = ""
+            focus = .search
+        case .scope(let value):
+            selectScope(value)
+            focus = .search
+        case .row(let id):
+            if let item = model.results.first(where: { $0.id == id }), !model.opening {
+                model.selectedID = id
+                jump(item, snapshot?.server)
+            }
+        case .next:
+            if model.scope != .recover, snapshot?.next != nil, !model.opening { next(snapshot?.server) }
+        case .refresh:
+            if !model.refreshing, !model.opening { refresh() }
+        case .options: showOptions()
+        case .collapse: toggle()
+        case .cancelRestore: model.restoreCandidate = nil
+        case .resume:
+            if let lane = model.restoreCandidate, snapshot?.server != nil, !model.opening { resume(lane) }
+        }
     }
 
     private var workspaceList: some View {
@@ -233,10 +301,7 @@ struct IslandView: View {
                     .focused($focus, equals: .search)
                     .accessibilityLabel(searchLabel)
                 if !model.query.isEmpty {
-                    Button {
-                        model.query = ""
-                        focus = .search
-                    } label: {
+                    Button { activate(.clear) } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(muted)
                     }
                     .buttonStyle(.plain)
@@ -312,10 +377,7 @@ struct IslandView: View {
 
     private func scopeButton(_ scope: IslandModel.Scope) -> some View {
         let selected = model.scope == scope
-        return Button {
-            selectScope(scope)
-            focus = .search
-        } label: {
+        return Button { activate(.scope(scope)) } label: {
             Text(scope.rawValue)
                 .font(mono(10, bold: selected))
                 .foregroundStyle(selected ? amber : muted)
@@ -333,17 +395,13 @@ struct IslandView: View {
         let status = item.lane?.status
         let isSaved = model.scope == .recover
         let state = status?.title ?? (isSaved ? "Saved" : "Tab")
-        let server = snapshot?.server
         let color = switch status {
         case .needsYou: item.lane?.urgent == true ? red : amber
         case .working: green
         case .failed: red
         default: muted
         }
-        return Button {
-            model.selectedID = item.id
-            jump(item, server)
-        } label: {
+        return Button { activate(.row(item.id)) } label: {
             HStack(spacing: 8) {
                 Image(systemName: item.lane?.favorite == true ? "star.fill"
                       : status != nil ? "circle.fill" : isSaved ? "arrow.counterclockwise" : "terminal")
@@ -387,10 +445,10 @@ struct IslandView: View {
             if snapshot?.server == nil { placeholder("Start tmux to resume this lane.") }
             HStack {
                 Spacer()
-                Button("Cancel") { model.restoreCandidate = nil }
+                Button("Cancel") { activate(.cancelRestore) }
                     .focusable()
                     .focused($focus, equals: .cancelRestore)
-                Button("Resume") { resume(lane) }
+                Button("Resume") { activate(.resume) }
                     .focusable()
                     .focused($focus, equals: .resume)
                     .disabled(snapshot?.server == nil || model.opening)
@@ -524,13 +582,8 @@ struct IslandView: View {
     }
 
     @ViewBuilder private var islandMenu: some View {
-        Button(action: toggleShortcut) {
-            if model.shortcutEnabled {
-                Label("Open with ⌃⇧Space", systemImage: "checkmark")
-            } else {
-                Text("Open with ⌃⇧Space")
-            }
-        }
+        Toggle("Open with Control-Shift-Space",
+               isOn: Binding(get: { model.shortcutEnabled }, set: { setShortcut($0) }))
         Button("Quit Pitwall Island") { NSApplication.shared.terminate(nil) }
     }
 }

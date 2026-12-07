@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import CoreServices
 import Darwin
 import SwiftUI
@@ -16,6 +17,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var reading = false
     private var readAgain = false
     private var expanded = false
+    private var headerInset: CGFloat = 12
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private static let shortcutID = EventHotKeyID(signature: 0x5074776c, id: 1)
@@ -107,6 +109,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let wide = width >= 580
         let height = expanded ? min(cap + (wide ? 388 : 434), screen.visibleFrame.height) : cap
         let top = notch?.maxY ?? screen.visibleFrame.maxY - 5
+        headerInset = attached ? cap + 6 : 12
 
         let view = IslandView(
             model: model, expanded: expanded, wide: wide, attached: attached, gap: gap, cap: cap,
@@ -119,10 +122,8 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             selectScope: { [weak self] in self?.selectScope($0) },
             resume: { [weak self] in self?.resume($0) },
             refresh: { [weak self] in self?.refreshByRequest() },
-            toggleShortcut: { [weak self] in
-                guard let self else { return }
-                setShortcut(!model.shortcutEnabled)
-            }
+            showOptions: { [weak self] in self?.showOptions() },
+            setShortcut: { [weak self] in self?.setShortcut($0) }
         )
         panel.contentView = NSHostingView(rootView: view)
         panel.setFrame(NSRect(x: center - width / 2, y: top - height, width: width, height: height),
@@ -134,6 +135,15 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard expanded else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = Int(event.keyCode)
+        if key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
+            model.focusSteps.send(modifiers != .shift)
+            return true
+        }
+        let isReturn = key == kVK_Return || key == kVK_ANSI_KeypadEnter
+        if modifiers.isEmpty, (model.controlFocused && isReturn) || (model.buttonFocused && key == kVK_Space) {
+            if !event.isARepeat { model.activateFocus.send(()) }
+            return true
+        }
         if modifiers == .control, let direction = model.navigationLayout.offset(for: event.charactersIgnoringModifiers) {
             _ = model.move(by: direction)
             return true
@@ -143,10 +153,11 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if !event.isARepeat { refreshByRequest() }
                 return true
             }
-            if key == kVK_Return || key == kVK_ANSI_KeypadEnter {
-                if model.scope != .recover {
+            if isReturn {
+                guard !event.isARepeat else { return true }
+                if model.scope != .recover, model.snapshot?.next != nil {
                     jump(to: nil, on: model.snapshot?.server)
-                } else if let candidate = model.restoreCandidate, !event.isARepeat {
+                } else if let candidate = model.restoreCandidate {
                     resume(candidate)
                 }
                 return true
@@ -166,7 +177,6 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             escape()
             return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
-            guard !model.controlFocused else { return false }
             guard model.restoreCandidate == nil else { return true }
             if let item = model.selectedItem { jump(to: item, on: model.snapshot?.server) }
             return true
@@ -269,6 +279,24 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.shortcutEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "workspaceShortcut")
     }
+
+    private func showOptions() {
+        guard let view = panel.contentView else { return }
+        let menu = NSMenu(title: "Pitwall options")
+        let shortcut = menu.addItem(withTitle: "Open with Control-Shift-Space",
+                                    action: #selector(toggleWorkspaceShortcut), keyEquivalent: "")
+        shortcut.target = self
+        shortcut.state = model.shortcutEnabled ? .on : .off
+        let quit = menu.addItem(withTitle: "Quit Pitwall Island", action: #selector(quitIsland), keyEquivalent: "")
+        quit.target = self
+        // Anchor below the options and collapse controls at the trailing edge of the header.
+        let offset = headerInset + 24
+        let point = NSPoint(x: view.bounds.maxX - 77, y: view.isFlipped ? offset : view.bounds.maxY - offset)
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func toggleWorkspaceShortcut() { setShortcut(!model.shortcutEnabled) }
+    @objc private func quitIsland() { NSApp.terminate(nil) }
 
     private func removeShortcut() {
         if let hotKey { UnregisterEventHotKey(hotKey) }
@@ -481,7 +509,10 @@ final class IslandModel: ObservableObject {
     @Published var recovery: Result<[SavedLane], Error>?
     @Published var restoreCandidate: SavedLane?
     @Published var recoveryNotice: String?
-    var controlFocused = false
+    @Published var controlFocused = false
+    let focusSteps = PassthroughSubject<Bool, Never>()
+    let activateFocus = PassthroughSubject<Void, Never>()
+    var buttonFocused = false
     private(set) var searched = false
     var navigationLayout: NavigationLayout { snapshot?.navigationLayout ?? .qwerty }
 
@@ -519,14 +550,16 @@ final class IslandModel: ObservableObject {
         searched = false
         setScope(.all)
         controlFocused = false
+        buttonFocused = false
     }
 
     func move(by offset: Int) -> Bool {
+        guard restoreCandidate == nil else { return false }
         let results = results
         guard !results.isEmpty else { return false }
-        restoreCandidate = nil
         let index = results.firstIndex(where: { $0.id == selectedID }) ?? 0
         selectedID = results[min(max(index + offset, 0), results.count - 1)].id
+        if controlFocused { controlFocused = false }
         return true
     }
 }

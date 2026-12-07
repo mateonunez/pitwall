@@ -211,9 +211,28 @@ $T select-window -t s:two; sleep 0.3
 eq "visiting the lane clears done" "$(state s:two)" idle
 # tmux shows a background command's non-zero exit in the pane: seen and the quota refresh must exit 0 on no-ops.
 eq "seen on a window with nothing done exits 0" "$(TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" seen s:one >/dev/null; echo $?)" 0
+quota_state="$XDG_STATE_HOME/quota-test"
+mkdir -p "$quota_state/pitwall/ledger"
+quota_pitwall() { TMUX="$SOCK,0,0" XDG_STATE_HOME="$quota_state" "$ROOT/bin/pitwall" "$@"; }
 $T set -g @pitwall-codexbar /usr/bin/true
-eq "a quota refresh with nothing to show exits 0" "$(TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" quota --refresh >/dev/null 2>&1; echo $?)" 0
-$T set -gu @pitwall-codexbar
+eq "a quota refresh with nothing to show exits 0" "$(quota_pitwall quota --refresh >/dev/null 2>&1; echo $?)" 0
+quota_signal="$quota_state/pitwall/ledger/.island"
+eq "an empty quota response leaves Island asleep" "$(test ! -e "$quota_signal" && echo quiet)" quiet
+cat >"$XDG_STATE_HOME/codexbar" <<'CODEXBAR'
+#!/bin/sh
+printf '%s\n' '{"provider":"codex","usage":{"primary":{"usedPercent":81}}}'
+CODEXBAR
+chmod +x "$XDG_STATE_HOME/codexbar"
+$T set -g @pitwall-codexbar "$XDG_STATE_HOME/codexbar"
+quota_pitwall quota --refresh
+eq "publishing quota data wakes Island without putting data in the ledger marker" \
+  "$(test -f "$quota_signal" && test ! -s "$quota_signal" && $T show -gqv @pitwall_quota_data)" codex:5h:81:0:ok
+rm -f "$quota_signal"
+quota_pitwall settings quota off
+eq "disabling quota clears the cache and wakes Island" \
+  "$(test -f "$quota_signal" && test -z "$($T show -gqv @pitwall_quota_data)" && echo cleared)" cleared
+$T set -gu @pitwall-codexbar \; set -gu @pitwall-quota
+rm -f "$XDG_CONFIG_HOME/pitwall/settings/quota"
 
 hook "$P1" Notification '{"notification_type":"permission_prompt"}'; eq "permission Notification → asking" "$(state s:one)" asking
 QP=$($T new-window -d -P -F '#{pane_id}' -t s: -n qa "printf '\\n  \$ pnpm release --tag v1\\n\\n  Allow command?  › 1. Yes   2. Yes, always   3. No\\n'; exec sleep 300"); sleep 0.3
@@ -1784,6 +1803,8 @@ $B select-window -t "$rest" \; select-window -t "$result"
 eq "returning to Review starts a new visit" "$(test "$(result_visit)" -gt "$first_visit" && echo yes)" yes
 sleep 2.2
 eq "the abandoned visit cannot acknowledge the new visit" "$(result_state)" 'done 0'
+review_signal="$XDG_STATE_HOME/pitwall/ledger/.island"
+rm -f "$review_signal"
 i=0
 while [ "$(result_state)" != 'idle 1' ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "a continuous visit acknowledges the completion" "$(result_state)" 'idle 1'
@@ -1793,6 +1814,7 @@ while [ "$(preview_cli features | awk '$1 == "review-ack-delay-31-to-120s" {prin
 done
 eq "Review telemetry counts a configured visit and the elapsed time since completion" \
   "$(preview_cli features | awk '$1 == "review-ack-setting-other" { setting=$4 } $1 == "review-ack-delay-31-to-120s" { delay=$4 } END { print setting,delay }')" '1 1'
+eq "acknowledging a result wakes Island" "$(test -f "$review_signal" && echo refreshed)" refreshed
 
 
 # Replay the first result's timer with two completions sharing the same wall-clock second.

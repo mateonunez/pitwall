@@ -229,7 +229,9 @@ struct PitwallSnapshot: Equatable {
         return (lanes ?? []).filter { seen.insert($0.id).inserted }
     }
 
-    var attention: Int { distinctLanes.count { $0.status == .needsYou || $0.status == .failed } }
+    var attention: Int {
+        distinctLanes.count { $0.status == .needsYou || ($0.status == .failed && $0.state == "done") }
+    }
     var active: Int { distinctLanes.count { $0.status == .working || $0.status == .monitoring } }
 
     func highestQuota(at now: Date) -> Quota? {
@@ -249,7 +251,7 @@ struct PitwallSnapshot: Equatable {
                 "tmux", "display-message", "-p", "server\t#{pid}:#{start_time}\t#{@pitwall_quota_data}\t#{@pitwall-keyboard-layout}", ";",
                 "list-windows", "-a", "-f", "#{?\(empty),0,1}", "-F",
                 "tab\t#{session_id}:#{window_id}\t#{session_name}\t#{pane_current_command}\t#{window_name}", ";",
-                "list-clients", "-f", "#{?client_control_mode,0,1}", "-F", "active\t#{pane_id}",
+                "list-clients", "-F", "#{?client_control_mode,,active\t#{pane_id}}",
             ], environment)
         } catch {
             return Self(lanes: nil, quotas: [], server: nil, connectionIssue: "Could not read tmux. \(error.rawValue)",

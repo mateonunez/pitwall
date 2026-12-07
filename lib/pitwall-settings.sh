@@ -72,6 +72,7 @@ settings_apply() {
       "$DIR/pitwall.tmux" ;;
     quota | codexbar)
       tmux set -gu @pitwall_quota \; set -gu @pitwall_quota_plain \; set -gu @pitwall_quota_data \; set -gu @pitwall_quota_at
+      notify_island
       tmux run-shell -b "'$DIR/bin/pitwall' quota --refresh" ;;
     system)
       [ "$value" != off ] || tmux set -gu @pitwall_sys_hist \; set -gu @pitwall_system \; set -gu @pitwall_system_short ;;

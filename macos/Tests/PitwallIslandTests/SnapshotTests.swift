@@ -31,6 +31,11 @@ import Testing
     #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
     #expect(snapshot.attention == 2)
     #expect(snapshot.active == 2)
+    let acknowledged = Lane(id: "%6", state: "idle", session: "studio", window: "build",
+                            harness: "codex", task: "Review changes", monitoring: nil, failed: true)
+    let afterReview = PitwallSnapshot(lanes: [acknowledged], quotas: [], server: nil)
+    #expect(afterReview.sessions.first?.status == .failed)
+    #expect(afterReview.attention == 0)
 }
 
 @Test func readsCachedWindowsAndExcludesExpiredUsageFromTheCapsule() {
@@ -45,6 +50,32 @@ import Testing
     #expect(Quota.parse("codex:5h:0:0:ok").first?.reset == nil)
 }
 
+@Test func readsWorkspaceWithTmux32ClientListOptions() throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: directory) }
+    let tmux = directory.appendingPathComponent("tmux")
+    let script = """
+        #!/bin/sh
+        while [ "$#" -gt 0 ] && [ "$1" != list-clients ]; do shift; done
+        [ "$#" -eq 3 ] && [ "$2" = -F ] || exit 1
+        printf 'server\\t12:34\\t\\ntab\\t$1:@1\\tdemo\\tsh\\tshell\\n\\nactive\\t%%1\\n'
+        """
+    try script.write(to: tmux, atomically: true, encoding: .utf8)
+    try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmux.path)
+    let pitwall = directory.appendingPathComponent("pitwall")
+    try "#!/bin/sh\nprintf '%s\\n' '[]'\n".write(to: pitwall, atomically: true, encoding: .utf8)
+    try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pitwall.path)
+    let snapshot = PitwallSnapshot.read(pitwall: pitwall.path, environment: [
+        "PATH": directory.path, "XDG_CONFIG_HOME": directory.path,
+    ])
+    #expect(snapshot.server == "12:34")
+    #expect(snapshot.lanes == [])
+    #expect(snapshot.tabs.map(\.window) == ["shell"])
+    #expect(snapshot.currentPane == "%1")
+}
+
 @MainActor
 @Test func selectionTracksPaneAcrossStateChanges() {
     let waiting = Lane(id: "%1", state: "asking", session: "work", window: "one",
@@ -56,8 +87,14 @@ import Testing
     let model = IslandModel()
     model.snapshot = PitwallSnapshot(lanes: [waiting, working], quotas: [], server: nil)
     #expect(model.selectedItem?.id == waiting.id)
+    model.controlFocused = true
     #expect(model.move(by: 1))
     #expect(model.selectedItem?.id == working.id)
+    #expect(!model.controlFocused)
+    model.controlFocused = true
+    #expect(model.move(by: 1))
+    #expect(model.selectedItem?.id == working.id)
+    #expect(!model.controlFocused)
 
     model.snapshot = PitwallSnapshot(lanes: [finished, working], quotas: [], server: nil)
     #expect(model.selectedItem?.id == working.id)
@@ -108,6 +145,8 @@ import Testing
     model.query = "project grok"
     #expect(model.results.map(\.id) == ["saved:saved-1"])
     model.restoreCandidate = rows.first
+    #expect(!model.move(by: 1))
+    #expect(model.restoreCandidate == rows.first)
     model.query = "missing"
     #expect(model.results.isEmpty)
     #expect(model.restoreCandidate == nil)

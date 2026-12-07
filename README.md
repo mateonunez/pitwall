@@ -18,7 +18,7 @@ Your agents tell me what they are doing through a hook. When you enable Automana
 
 > **Status:** pre-1.0, used every day with Claude Code, Codex and Hermes. Things can still change between releases.
 
-On macOS 14 and newer, run `pitwall island` to search your tmux workspace, triage agent lanes and check limits from the notch. [Pitwall Island setup and shortcuts](macos/README.md).
+On macOS 14 and newer, [Pitwall Island](macos/README.md) brings your tmux workspace to the MacBook notch. Click it to find agent lanes and tabs, see what needs your attention, and check cached usage limits.
 
 ## Quick start
 
@@ -60,6 +60,10 @@ ln -s "$PWD/pitwall/bin/pitwall" ~/.local/bin/pitwall
 
 Then add `run-shell ~/.tmux/plugins/pitwall/pitwall.tmux` to your tmux config, reload it, and continue from step 3.
 </details>
+
+### Open Island on macOS
+
+After setting up Pitwall in tmux, run `pitwall island` from the tmux server you want to use. The first launch builds the native app with Swift 6 or newer. Click the notch to open it. On a display without a notch, click the capsule below the menu bar. [Install, configure and troubleshoot Island](macos/README.md).
 
 ## The keys to remember
 
@@ -282,6 +286,7 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 | `pitwall doctor` | What is missing |
 | `pitwall demo [stop]` | A throwaway server with fake lanes |
 | `pitwall keys` | Dashboard and tmux shortcuts |
+| `pitwall island [--check\|--restart\|--stop]` | Open or manage the native macOS workspace |
 
 ### Feature usage
 
@@ -304,7 +309,7 @@ Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall se
 | `@pitwall-layout` | `inline` | `tabs` for the layout above |
 | `@pitwall-system` | `off` | The machine's numbers on the bottom line (tabs layout) |
 | `@pitwall-system-interval` | `5` | Seconds between readings |
-| `@pitwall-quota` | `on` | Usage limits in the status line |
+| `@pitwall-quota` | `on` | Cached usage limits in the status line and Island |
 | `@pitwall-codexbar` | the CLI inside CodexBar.app | Path to `CodexBarCLI` |
 | `@pitwall-urgent-after` | `600` | Seconds of asking before a lane turns red; `0` turns it off |
 | `@pitwall-idle-after` | `900` | Seconds of inactivity before a quiet tab moves to Idle in Automanaged |
@@ -348,6 +353,9 @@ flowchart LR
   tmux --> status["status line<br/>formats only"]
   tmux --> dash["bin/pitwall-dash<br/>popup"]
   tmux --> cli["bin/pitwall<br/>ls · peek · next"]
+  cli -- snapshot --> island["Pitwall Island<br/>macOS notch"]
+  island -- actions --> cli
+  tmux -- tabs and usage --> island
   visit(["you visit a lane"]) -- "tmux hook" --> tmux
 ```
 
@@ -361,7 +369,7 @@ What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Develop
 
-`test/run.sh` runs every check on a throwaway tmux server and never touches yours. [AGENTS.md](AGENTS.md) has the rules for changing me.
+`test/run.sh` runs the tmux integration checks on a throwaway server. On macOS, `swift test --package-path macos` runs the native tests and `pitwall island --build-only` builds the app bundle. [AGENTS.md](AGENTS.md) has the rules for changing me.
 
 Releases follow [Conventional Commits](https://www.conventionalcommits.org): release-please keeps a release PR open with the next version and its changelog, and merging it tags the release. `pitwall --version` prints what you run.
 

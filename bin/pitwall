@@ -167,11 +167,14 @@ cmd_go_desktop() (
     *) echo 'Invalid tmux server ID.' >&2; exit 1 ;;
   esac
 
-  clients=$(tmux list-clients -F '#{?client_control_mode,,#{client_name}}' 2>/dev/null | awk 'NF')
+  clients=$(tmux list-clients -F '#{?client_control_mode,,#{client_name} #{pane_id}}' 2>/dev/null | awk 'NF')
   case $clients in
     '') echo 'Attach a terminal to this tmux server first.' >&2; exit 1 ;;
     *'
 '*) echo 'More than one terminal is attached. Open the lane from Pitwall in tmux.' >&2; exit 1 ;;
+  esac
+  client=${clients%% *}
+  case $client in
     *[!a-zA-Z0-9_/.-]*) echo 'The attached tmux client has an unsupported name.' >&2; exit 1 ;;
   esac
   label=lane feature=visit-lane
@@ -190,17 +193,17 @@ cmd_go_desktop() (
       eligible="#{&&:#{==:#{pane_id},$target},#{&&:$state,#{!=:$state,gone}}}"
       ;;
     --next)
-      current=$(tmux display-message -p -c "$clients" '#{pane_id}')
-      target=$(next_id "$current")
+      target=$(next_id "${clients#* }")
       [ -n "$target" ] || { echo 'Nothing else needs you.' >&2; exit 1; }
       feature=next
       eligible="#{&&:#{==:#{pane_id},$target},#{||:#{==:$state,asking},#{==:$state,done}}}"
       ;;
   esac
-  # Test the target and server on the same connection that switches the client.
+  # Test the target and server on the connection that switches the client. tmux 3.2 cannot use display-message -c here.
   guard="#{&&:#{==:#{pid}:#{start_time},$server},$eligible}"
   client_pid=$(tmux if-shell -F -t "$target" "$guard" \
-    "switch-client -c '$clients' -t '$target'; display-message -p -c '$clients' '#{client_pid}'" 2>/dev/null) || client_pid=
+    "switch-client -c '$client' -t '$target'; list-clients -F '#{?#{==:#{client_name},$client},#{client_pid},}'" 2>/dev/null) || client_pid=
+  client_pid=$(printf '%s\n' "$client_pid" | awk 'NF')
   case $client_pid in
     '' | *[!0-9]*) echo "This $label or its terminal is no longer available." >&2; exit 1 ;;
   esac
@@ -235,9 +238,13 @@ cmd_send() {
 
 # Visiting a window: its panes that finished while you were away become idle (the tmux hook calls this).
 cmd_seen() {
-  tmux list-panes -t "${1:?usage: pitwall seen <window>}" -F '#{pane_id} #{@pitwall_state}' | while read -r pane state; do
-    if [ "$state" = done ]; then tmux set -p -t "$pane" @pitwall_state idle; fi # not &&: under set -e a false test ending the loop fails the command
-  done
+  tmux list-panes -t "${1:?usage: pitwall seen <window>}" -F '#{pane_id} #{@pitwall_state}' | (
+    changed=0
+    while read -r pane state; do
+      if [ "$state" = done ]; then tmux set -p -t "$pane" @pitwall_state idle; changed=1; fi
+    done
+    if [ "$changed" = 1 ]; then notify_island; fi
+  )
   tmux refresh-client -S 2>/dev/null || true
   if [ "$(tmux show -gqv @pitwall_automanaged)" = on ]; then
     tmux run-shell -b "'$DIR/bin/pitwall' _route"
@@ -288,6 +295,11 @@ cmd_stats() {
     { printf "%-22s %-8s %-7s %-18s %5s %9s %9s %10s %6s\n", $1, $2, $3, ($4 == "" ? "-" : $4), ($5 == "" ? "-" : $5 "%"), ($8 == "" ? "-" : $8), ($9 == "" ? "-" : $9), ($14 == "" ? "-" : "$" $14), ($15 == "" ? "-" : $15) }'
 }
 
+# Wake Island's ledger watcher when tmux changes without an agent event.
+notify_island() {
+  [ ! -d "$STATE/ledger" ] || (umask 077; touch "$STATE/ledger/.island") 2>/dev/null || true
+}
+
 # quota [--refresh]: CodexBar's usage limits, rendered once into @pitwall_quota for the status line and the dashboard.
 cmd_quota() {
   [ "$(tmux show -gqv @pitwall-quota)" != off ] || return 0
@@ -300,7 +312,10 @@ cmd_quota() {
     IFS= read -r fmt || true # nothing from CodexBar is not a failure
     IFS= read -r plain || true
     IFS= read -r data || true
-    if [ -n "$plain" ]; then tmux set -g @pitwall_quota "$fmt" \; set -g @pitwall_quota_plain "$plain" \; set -g @pitwall_quota_data "$data"; fi
+    if [ -n "$plain" ]; then
+      tmux set -g @pitwall_quota "$fmt" \; set -g @pitwall_quota_plain "$plain" \; set -g @pitwall_quota_data "$data" &&
+        notify_island
+    fi
   }
 }
 
