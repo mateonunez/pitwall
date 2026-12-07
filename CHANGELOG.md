@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0](https://github.com/mateonunez/pitwall/compare/v0.2.5...v0.3.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* move handoffs to OpenTimeline
+
+### Features
+
+* add lane filters and verify session recovery ([550692e](https://github.com/mateonunez/pitwall/commit/550692ede42dfdb2dc56aeb3a3d53d0e9e475920))
+* keep lane recovery and monitoring states current ([ed78824](https://github.com/mateonunez/pitwall/commit/ed7882416b9821b427e4fcdcf28705a825b41ed8))
+* **main:** add Pitwall Island for macOS ([d78ea0b](https://github.com/mateonunez/pitwall/commit/d78ea0b9bdc8ef3431fd5eb12ee2cb0c90b46906))
+* move handoffs to OpenTimeline ([4012f9f](https://github.com/mateonunez/pitwall/commit/4012f9f618d2a98baa1f2ab7b24d1602c5098c82))
+
+
+### Bug Fixes
+
+* acknowledge Review after 10 seconds ([6d12062](https://github.com/mateonunez/pitwall/commit/6d12062951fd854ae2efc22df25ae09d88148e42))
+* keep Automanaged states and review acknowledgements in sync ([210069b](https://github.com/mateonunez/pitwall/commit/210069bad5fc8cd234c39e76b0e48cf7a410856d))
+
 ## [0.2.5](https://github.com/mateonunez/pitwall/compare/v0.2.4...v0.2.5) (2026-11-29)
 
 
