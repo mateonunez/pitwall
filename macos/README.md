@@ -24,7 +24,7 @@ Run `pitwall island` again to open the workspace. Outside tmux, the first launch
 | `Return` | Open the highlighted pane or tab from the search field or results, or review a saved lane |
 | `Tab` / `Shift-Tab` | Move between controls. The results list has one Tab stop. In recovery confirmation, Tab moves between Cancel and Resume when Resume is available. |
 | `Space` | Activate the focused button |
-| `Command-1`–`4` | All, Needs you, Review, or Recover |
+| `Command-1`–`5` | All, Needs you, Review, Recover, or Archive |
 | `Command-Return` | Open the next waiting or unread lane when Next is available, or confirm the reviewed recovery |
 | `Command-R` | Refresh the workspace or reload the recovery list |
 | `Escape` | Back out of recovery confirmation, then the search and view, then collapse |
@@ -36,6 +36,7 @@ Open **Pitwall options** in the workspace or Control-click the compact island to
 - **Lanes are unavailable.** Start tmux, load Pitwall and press Command-R. Island reads the socket selected at launch.
 - **A pane or tab will not open.** Island needs exactly one attached interactive terminal on that tmux server to choose where to jump. With several terminals attached, open the lane from Pitwall's tmux dashboard.
 - **Recover shows a saved lane.** Select it to review the lane, then choose Resume or press Command-Return. Start tmux before resuming. Pitwall confirms recovery when the agent reports its next SessionStart.
+- **Archive includes older and deliberately closed agents.** Use the last saved date to distinguish sessions with the same name. Resuming from Archive opens a new tab in the saved workspace.
 - **Usage limits are missing.** Pitwall uses [CodexBar](https://github.com/steipete/CodexBar) to populate its cache. With CodexBar installed and quota enabled, run `pitwall quota --refresh` in the same tmux server.
 
 ## How it works

@@ -138,7 +138,7 @@ struct IslandView: View {
                 Text("Workspace").font(mono(15, bold: true))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if model.scope != .recover, snapshot?.next != nil {
+                if !model.scope.showsSaved, snapshot?.next != nil {
                     Button { activate(.next) } label: {
                         Label("Next", systemImage: "arrow.right.to.line")
                             .font(mono(11, bold: true))
@@ -255,7 +255,7 @@ struct IslandView: View {
             if !model.query.isEmpty { stops.append(.clear) }
             stops += IslandModel.Scope.allCases.map(Focus.scope)
             if let item = model.selectedItem, !model.opening { stops.append(.row(item.id)) }
-            if model.scope != .recover, snapshot?.next != nil, !model.opening { stops.append(.next) }
+            if !model.scope.showsSaved, snapshot?.next != nil, !model.opening { stops.append(.next) }
             if !model.refreshing, !model.opening { stops.append(.refresh) }
             stops += [.options, .collapse]
         }
@@ -278,7 +278,7 @@ struct IslandView: View {
                 jump(item, snapshot?.server)
             }
         case .next:
-            if model.scope != .recover, snapshot?.next != nil, !model.opening { next(snapshot?.server) }
+            if !model.scope.showsSaved, snapshot?.next != nil, !model.opening { next(snapshot?.server) }
         case .refresh:
             if !model.refreshing, !model.opening { refresh() }
         case .options: showOptions()
@@ -295,7 +295,7 @@ struct IslandView: View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(amber).accessibilityHidden(true)
-                let searchLabel = model.scope == .recover ? "Find a saved lane" : "Find a lane or tab"
+                let searchLabel = model.scope.showsSaved ? "Find a saved lane" : "Find a lane or tab"
                 TextField(searchLabel, text: $model.query, prompt: Text(searchLabel).foregroundStyle(muted))
                     .textFieldStyle(.plain)
                     .focused($focus, equals: .search)
@@ -332,7 +332,7 @@ struct IslandView: View {
             if let candidate = model.restoreCandidate {
                 restoreReview(candidate)
             }
-            if model.scope != .recover, !results.isEmpty, let issue = snapshot?.connectionIssue {
+            if !model.scope.showsSaved, !results.isEmpty, let issue = snapshot?.connectionIssue {
                 placeholder(issue)
             }
             if results.isEmpty {
@@ -357,7 +357,8 @@ struct IslandView: View {
     }
 
     private var emptyMessage: String {
-        if model.scope == .recover {
+        if model.scope.showsSaved {
+            if snapshot?.server == nil { return "No tmux server. Start tmux, then refresh." }
             if model.readingRecovery { return "Reading recovery records…" }
             if case .failure(let error) = model.recovery { return error.localizedDescription }
         } else {
@@ -372,6 +373,7 @@ struct IslandView: View {
         case .needsYou: return "No lanes waiting for you"
         case .review: return "Nothing to review"
         case .recover: return "No recoverable lanes"
+        case .archive: return "No saved agents"
         }
     }
 
@@ -393,8 +395,8 @@ struct IslandView: View {
 
     private func resultRow(_ item: WorkspaceItem, selected: Bool) -> some View {
         let status = item.lane?.status
-        let isSaved = model.scope == .recover
-        let state = status?.title ?? (isSaved ? "Saved" : "Tab")
+        let isSaved = model.scope.showsSaved
+        let state = item.lane?.statusTitle ?? (isSaved ? "Saved" : "Tab")
         let color = switch status {
         case .needsYou: item.lane?.urgent == true ? red : amber
         case .working: green
@@ -565,9 +567,9 @@ struct IslandView: View {
                         if snapshot?.server != nil { hint("⌘↵", "resume") }
                     } else if !model.results.isEmpty {
                         hint("⌃\(model.navigationLayout.down)/\(model.navigationLayout.up)", "move")
-                        hint("↵", model.scope == .recover ? "review" : "open")
+                        hint("↵", model.scope.showsSaved ? "review" : "open")
                     }
-                    if model.scope != .recover, snapshot?.next != nil { hint("⌘↵", "next") }
+                    if !model.scope.showsSaved, snapshot?.next != nil { hint("⌘↵", "next") }
                     Spacer()
                     hint("esc", model.restoreCandidate == nil && model.query.isEmpty && model.scope == .all ? "collapse" : "back")
                 }

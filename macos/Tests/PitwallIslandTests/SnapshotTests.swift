@@ -31,6 +31,7 @@ import Testing
     #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
     #expect(snapshot.attention == 2)
     #expect(snapshot.active == 2)
+    #expect(snapshot.sessions.filter(\.isUnread).compactMap(\.statusTitle) == ["Failed · Unread", "Unread · Monitoring"])
     let acknowledged = Lane(id: "%6", state: "idle", session: "studio", window: "build",
                             harness: "codex", task: "Review changes", monitoring: nil, failed: true)
     let afterReview = PitwallSnapshot(lanes: [acknowledged], quotas: [], server: nil)
@@ -138,7 +139,10 @@ import Testing
 
 @MainActor
 @Test func findsRecoverableRecordsByTheirOriginalFolder() {
-    let rows = SavedLane.parse("grok\tsaved-1\t/tmp/A project\tmate\t0\tarchived\t0\t1\t12\ninvalid")
+    let record = "grok\tsaved-1\t/tmp/A project\tmate\t0\tarchived\t0\t1\t12"
+    let rows = SavedLane.parse(record + "\ninvalid", on: "95:123")
+    #expect(rows.first?.record == record)
+    #expect(rows.first?.server == "95:123")
     let model = IslandModel()
     model.recovery = .success(rows)
     model.setScope(.recover)

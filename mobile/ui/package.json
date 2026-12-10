@@ -1,0 +1,16 @@
+{
+  "name": "pitwall-project-picker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild project-picker.tsx --bundle --format=esm --jsx=automatic --minify --legal-comments=eof --outfile=../vendor/project-picker.js"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}

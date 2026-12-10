@@ -11,7 +11,9 @@ The words pitwall uses, and only those.
   - `gone`: the agent exited; the window has a plain shell.
 - **Question**: what an asking lane asks, read off its screen when it starts asking (`Allow pnpm release?`) with its numbered answers; dropped once it moves on.
 - **Urgent**: an `asking` lane that has waited longer than `@pitwall-urgent-after` (ten minutes). Not a state of its own: a mark that clears when the lane moves on.
-- **Workspace**: a tmux session, holding the windows of one project or one kind of work. Moving a lane between workspaces moves its window; its agents keep running.
+- **Workspace**: the tmux session that currently contains a tab.
+- **Project**: the original workspace of a routed tab, when Pitwall recorded it. It stays stable as the tab moves.
+- **Unread result**: a lane in `done`, including a failed turn or a lane with a background watcher. The [lane state contract](docs/lane-state.md) defines which views count it and how it is acknowledged.
 - **Automanaged**: the feature preview that automatically moves agent-only windows into shared workspaces according to their most urgent lane.
 - **Label**: a tag on an agent session that can be searched and used to select lanes.
 - **Draft**: unsent input in a recognized agent prompt. Automanaged moves its tab to the Draft workspace after you leave it.

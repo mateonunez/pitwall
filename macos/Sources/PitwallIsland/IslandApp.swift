@@ -155,7 +155,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if isReturn {
                 guard !event.isARepeat else { return true }
-                if model.scope != .recover, model.snapshot?.next != nil {
+                if !model.scope.showsSaved, model.snapshot?.next != nil {
                     jump(to: nil, on: model.snapshot?.server)
                 } else if let candidate = model.restoreCandidate {
                     resume(candidate)
@@ -167,6 +167,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case "2": selectScope(.needsYou)
             case "3": selectScope(.review)
             case "4": selectScope(.recover)
+            case "5": selectScope(.archive)
             default: return false
             }
             return true
@@ -195,27 +196,44 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func selectScope(_ scope: IslandModel.Scope) {
         model.setScope(scope)
-        if scope == .recover { loadRecovery() }
+        if scope.showsSaved {
+            model.recovery = nil
+            loadRecovery()
+        }
     }
 
     private func loadRecovery() {
-        guard !model.readingRecovery else { return }
+        guard !model.readingRecovery, let server = model.snapshot?.server else { return }
+        let scope = model.scope
         model.recovery = nil
         model.readingRecovery = true
         let pitwall = pitwall
         let environment = environment
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                Result { try PitwallSnapshot.savedLanes(pitwall: pitwall, environment: environment) }
+                Result {
+                    try PitwallSnapshot.savedLanes(on: server, archive: scope == .archive,
+                                                  pitwall: pitwall, environment: environment)
+                }
             }.value
             guard let self else { return }
-            model.recovery = result
             model.readingRecovery = false
+            if model.snapshot?.server == server && model.scope == scope {
+                model.recovery = result
+            } else if model.scope.showsSaved {
+                loadRecovery()
+            }
         }
     }
 
     private func resume(_ lane: SavedLane) {
-        guard !model.opening, lane == model.restoreCandidate, let server = model.snapshot?.server else { return }
+        guard !model.opening, lane == model.restoreCandidate else { return }
+        guard lane.server == model.snapshot?.server else {
+            model.restoreCandidate = nil
+            model.jumpError = "The tmux server changed. Refresh before resuming."
+            loadRecovery()
+            return
+        }
         model.opening = true
         model.jumpError = nil
         model.recoveryNotice = nil
@@ -226,11 +244,11 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer { model.opening = false }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try PitwallSnapshot.resume(lane, on: server, pitwall: pitwall, environment: environment)
+                    try PitwallSnapshot.resume(lane, pitwall: pitwall, environment: environment)
                 }.value
                 record(.resumeRequested)
                 model.restoreCandidate = nil
-                if expanded, model.scope == .recover {
+                if expanded, model.scope.showsSaved {
                     model.recoveryNotice = "Resume requested for \(lane.window)."
                     loadRecovery()
                 }
@@ -239,7 +257,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 record(.resumeFailed)
                 model.jumpError = error.localizedDescription
                 model.restoreCandidate = nil
-                if expanded, model.scope == .recover { loadRecovery() }
+                if expanded, model.scope.showsSaved { loadRecovery() }
                 refresh()
             }
         }
@@ -317,7 +335,13 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 PitwallSnapshot.read(pitwall: pitwall, environment: environment)
             }.value
             guard let self else { return }
+            let serverChanged = model.snapshot?.server != snapshot.server
             if model.snapshot != snapshot { model.snapshot = snapshot }
+            if model.scope.showsSaved, serverChanged {
+                model.recovery = nil
+                model.restoreCandidate = nil
+                loadRecovery()
+            }
             reading = false
             model.refreshing = false
             if readAgain {
@@ -332,7 +356,7 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.jumpError = nil
         record(.refresh)
         refresh()
-        if model.scope == .recover { loadRecovery() }
+        if model.scope.showsSaved { loadRecovery() }
     }
 
     private enum Feature: String {
@@ -476,14 +500,17 @@ final class IslandModel: ObservableObject {
     enum Scope: String, CaseIterable {
         case all = "All"
         case needsYou = "Needs you"
-        case review = "Review"
+        case review = "Unread"
         case recover = "Recover"
+        case archive = "Archive"
+
+        var showsSaved: Bool { self == .recover || self == .archive }
 
         func includes(_ item: WorkspaceItem) -> Bool {
             switch self {
-            case .all, .recover: true
+            case .all, .recover, .archive: true
             case .needsYou: item.lane?.state == "asking"
-            case .review: item.lane?.state == "done"
+            case .review: item.lane?.isUnread == true
             }
         }
     }
@@ -518,7 +545,7 @@ final class IslandModel: ObservableObject {
 
     var results: [WorkspaceItem] {
         let terms = query.split(whereSeparator: \.isWhitespace)
-        let items = scope == .recover ? ((try? recovery?.get()) ?? []).map(WorkspaceItem.saved) : snapshot?.items ?? []
+        let items = scope.showsSaved ? ((try? recovery?.get()) ?? []).map(WorkspaceItem.saved) : snapshot?.items ?? []
         let matches = items.filter { item in
             guard scope.includes(item) else { return false }
             let haystack = item.searchable

@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="pitwall-ui" content="__PITWALL_UI_BUILD__">
+    <meta name="theme-color" content="#101010" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#faf9f7" media="(prefers-color-scheme: light)">
+    <title>Pitwall</title>
+    <link rel="icon" href="/icon.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/icon.png">
+    <link rel="stylesheet" href="/vendor/xterm.css">
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/bootstrap.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <header class="app-bar">
+      <div class="frame app-bar-inner">
+        <div class="wordmark"><span class="brand-mark" aria-hidden="true">❯</span> Pitwall</div>
+        <div class="app-actions">
+          <div class="connection" id="connection" data-state="pending">
+            <span class="signal" aria-hidden="true"></span>
+            <span id="status" role="status">Connecting</span>
+            <time id="status-time" hidden></time>
+          </div>
+          <button class="control control-quiet" id="notifications" type="button" aria-haspopup="dialog" hidden>Alerts</button>
+          <a class="control control-icon" id="reload" href="" aria-label="Reload Pitwall" title="Reload Pitwall">
+            <span aria-hidden="true">↻</span>
+          </a>
+          <button class="control control-icon" id="refresh" type="button" aria-label="Refresh" title="Refresh" hidden>
+            <span aria-hidden="true">↻</span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="frame content" id="main-content" tabindex="-1">
+      <div class="ui-update" data-ui-update hidden>
+        <p role="status"></p>
+        <button class="control control-primary" type="button">Reload Pitwall</button>
+      </div>
+      <div id="agent-workspace">
+        <header class="page-heading">
+          <div>
+            <h1 id="workspace" tabindex="-1">Agents</h1>
+            <p id="lane-total" class="metadata" hidden></p>
+          </div>
+          <div class="page-actions">
+            <a class="control control-primary" id="review-open" href="?view=review" hidden>Review</a>
+            <button class="control control-solid" id="launch-open" type="button" aria-haspopup="dialog" hidden>
+              <span class="plus-icon" aria-hidden="true"></span> New agent
+            </button>
+            <button class="control control-quiet" id="recovery-open" type="button" aria-haspopup="dialog" hidden>Saved agents</button>
+            <a class="control control-quiet usage-link" id="usage-link" href="#limits" hidden>Usage <span aria-hidden="true">↓</span></a>
+          </div>
+        </header>
+        <noscript>Pitwall needs JavaScript to display live lanes.</noscript>
+        <div id="dashboard" class="dashboard" hidden>
+          <section class="agent-list" aria-label="Agent lanes">
+            <div class="list-controls" id="list-controls" hidden>
+              <div class="search-row">
+                <div class="search">
+                  <span class="search-icon" aria-hidden="true"></span>
+                  <label class="sr-only" for="search">Find lanes</label>
+                  <input id="search" type="search" placeholder="Find lanes" autocomplete="off" spellcheck="false">
+                  <kbd aria-hidden="true">/</kbd>
+                </div>
+                <div class="select-field">
+                  <select id="workspace-filter" aria-label="Filter by workspace" hidden></select>
+                  <span class="chevron" aria-hidden="true"></span>
+                </div>
+              </div>
+              <fieldset class="filters" id="filters">
+                <legend class="sr-only">Filter lanes</legend>
+                <button class="filter" type="button" data-filter="all" aria-pressed="true"></button>
+                <button class="filter" type="button" data-filter="attention" aria-pressed="false"></button>
+                <button class="filter" type="button" data-filter="active" aria-pressed="false"></button>
+                <button class="filter" type="button" data-filter="review" aria-pressed="false"></button>
+                <button class="filter" type="button" data-filter="favorites" aria-pressed="false"></button>
+              </fieldset>
+            </div>
+            <p id="empty" class="empty" hidden></p>
+            <p id="lane-action-status" class="metadata" role="status"></p>
+            <section class="lane-section" id="attention-section" aria-labelledby="attention-title" hidden>
+              <h2 class="section-title" id="attention-title"><span id="attention-count"></span></h2>
+              <ul id="attention" class="lanes"></ul>
+            </section>
+            <section class="lane-section" id="review-section" aria-labelledby="review-title" hidden>
+              <h2 class="section-title" id="review-title"><span id="review-count"></span></h2>
+              <ul id="review" class="lanes"></ul>
+            </section>
+            <section class="lane-section" id="active-section" aria-labelledby="active-title" hidden>
+              <h2 class="section-title" id="active-title"><span id="active-count"></span></h2>
+              <ul id="active" class="lanes"></ul>
+            </section>
+            <section class="lane-section" id="drafts-section" aria-labelledby="drafts-title" hidden>
+              <h2 class="section-title" id="drafts-title"><span id="drafts-count"></span></h2>
+              <ul id="drafts" class="lanes"></ul>
+            </section>
+            <section class="lane-section" id="idle-section" aria-labelledby="idle-title" hidden>
+              <h2 class="section-title" id="idle-title"><span id="idle-count"></span></h2>
+              <ul id="idle" class="lanes"></ul>
+            </section>
+          </section>
+          <aside id="limits" class="usage-panel" aria-labelledby="limits-title" hidden>
+            <header class="usage-heading">
+              <h2 class="section-title" id="limits-title">Usage limits</h2>
+              <span class="metadata">Used</span>
+            </header>
+            <div id="usage"></div>
+          </aside>
+        </div>
+      </div>
+      <section id="review-queue" aria-labelledby="review-queue-title" hidden>
+        <header class="page-heading">
+          <div>
+            <a class="control control-quiet" href="/" id="review-exit">‹ All agents</a>
+            <h1 id="review-queue-title" tabindex="-1">Review</h1>
+          </div>
+        </header>
+        <div class="review-layout">
+          <div id="review-queue-list">
+            <div class="review-filters" role="group" aria-label="Review status">
+              <button class="filter" type="button" id="review-pending" aria-pressed="true">To review</button>
+              <button class="filter" type="button" id="review-completed" aria-pressed="false">Reviewed</button>
+            </div>
+            <p id="review-queue-empty" class="empty" role="status">Connecting to the Mac…</p>
+            <div id="review-projects"></div>
+          </div>
+          <article class="review-detail" id="review-detail" aria-labelledby="review-detail-title" hidden>
+            <button class="control control-quiet" type="button" id="review-back">‹ Review queue</button>
+            <header>
+              <h2 id="review-detail-title" tabindex="-1"></h2>
+              <p class="metadata" id="review-detail-meta"></p>
+            </header>
+            <div class="review-repository" id="review-repository" hidden>
+              <label for="review-repository-select">Repository</label>
+              <div class="select-field">
+                <select id="review-repository-select"></select>
+                <span class="chevron" aria-hidden="true"></span>
+              </div>
+            </div>
+            <div class="review-view-controls">
+              <div class="review-filters" id="review-change-views" role="group" aria-label="Change source" hidden>
+                <button class="filter" type="button" id="review-commit-view" aria-pressed="false">Commit changes</button>
+                <button class="filter" type="button" id="review-working-view" aria-pressed="true">Working tree</button>
+              </div>
+              <p class="review-context" id="review-automatic-status" role="status"></p>
+            </div>
+            <section id="review-projection" aria-labelledby="review-projection-title" hidden>
+              <h3 id="review-projection-title"></h3>
+              <p class="metadata" id="review-projection-revisions"></p>
+              <iframe id="review-projection-viewer" title="Interactive Projections viewer" sandbox="allow-scripts" allowfullscreen hidden></iframe>
+              <details id="review-projection-sources">
+                <summary>Changes and source links</summary>
+                <ul id="review-projection-changes" class="lanes"></ul>
+                <p class="review-context" id="review-projection-notice"></p>
+              </details>
+            </section>
+            <section aria-labelledby="review-changes-title">
+              <h3 id="review-changes-title">Working tree</h3>
+              <p class="review-context" id="review-changes-status" role="status"></p>
+              <ul id="review-files" class="lanes" hidden></ul>
+              <p class="review-context" id="review-diff-status" role="status"></p>
+              <pre id="review-diff" tabindex="0" hidden></pre>
+            </section>
+            <section id="review-projection-empty" aria-labelledby="review-projection-empty-title" hidden>
+              <h3 id="review-projection-empty-title">Projections</h3>
+              <p class="review-context">To review another pair of commits, attach a Projections JSON export.</p>
+              <div class="page-actions review-projection-actions">
+                <button class="control" id="review-projection-attach" type="button" hidden>Attach comparison</button>
+                <a class="control control-quiet" href="/?view=review&amp;example=projection">View example</a>
+                <input id="review-projection-file" type="file" accept=".json,application/json" hidden>
+              </div>
+              <p class="review-context" id="review-projection-import-status" role="status"></p>
+            </section>
+            <footer class="page-actions" id="review-result-actions">
+              <button class="control control-solid" id="review-terminal" type="button">Open terminal</button>
+              <button class="control" id="review-mark" type="button" hidden>Mark reviewed</button>
+            </footer>
+            <p class="review-context" id="review-detail-status" role="status"></p>
+          </article>
+          <p id="review-placeholder" class="empty" hidden>Select a result to inspect its changes.</p>
+        </div>
+      </section>
+    </main>
+    <dialog id="recovery" class="alerts-dialog" aria-labelledby="recovery-title">
+      <div class="alerts-content">
+        <header class="alerts-header">
+          <h2 id="recovery-title" tabindex="-1">Saved agents</h2>
+          <form method="dialog">
+            <button type="submit" class="control control-icon" aria-label="Close saved agents" autofocus>×</button>
+          </form>
+        </header>
+        <div class="search" hidden>
+          <label class="sr-only" for="recovery-search">Find saved agents</label>
+          <input id="recovery-search" type="search" placeholder="Find saved agents" autocomplete="off" disabled>
+        </div>
+        <p id="recovery-status" class="metadata" role="status"></p>
+        <div id="recovery-retry" class="page-actions" hidden>
+          <button class="control" type="button">Retry</button>
+        </div>
+        <p id="recovery-empty" class="metadata" role="status" hidden>No matching saved agents.</p>
+        <ul id="recovery-rows" class="lanes" aria-label="Saved agents" hidden></ul>
+      </div>
+    </dialog>
+    <dialog id="alerts" class="alerts-dialog" aria-labelledby="alerts-title">
+      <div class="alerts-content">
+        <header class="alerts-header">
+          <h2 id="alerts-title">Agent alerts</h2>
+          <form method="dialog">
+            <button type="submit" class="control control-icon" aria-label="Close alerts" autofocus>×</button>
+          </form>
+        </header>
+        <p id="notification-state" class="metadata" role="status">Checking this device…</p>
+        <div class="alerts-actions">
+          <button id="notification-toggle" class="control" type="button" disabled>Enable alerts</button>
+          <button id="notification-test" class="control" type="button" disabled>Send test alert</button>
+        </div>
+        <label id="notification-completion-option" class="alert-option" hidden>
+          <input id="notification-completion" type="checkbox" aria-labelledby="notification-completion-label"
+            aria-describedby="notification-completion-hint" disabled>
+          <span>
+            <span id="notification-completion-label">Favorite completions</span>
+            <span class="metadata" id="notification-completion-hint">Alert when a favorite lane has a new unread result.</span>
+          </span>
+        </label>
+        <p id="notification-status" class="metadata notification-status" role="status"></p>
+      </div>
+    </dialog>
+    <dialog id="terminal" class="terminal" aria-labelledby="terminal-title">
+      <div class="terminal-workbench">
+      <nav class="terminal-lanes-panel" aria-label="Agent lanes">
+        <h2 class="section-title">Lanes</h2>
+        <ul class="lane-switch-options" id="terminal-lanes"></ul>
+      </nav>
+      <div class="terminal-layout">
+        <header class="terminal-header">
+          <div class="terminal-heading">
+            <span class="terminal-mark" aria-hidden="true">❯_</span>
+            <div>
+              <h2>
+                <button class="terminal-switch-trigger" id="terminal-switch" type="button" aria-haspopup="dialog" disabled>
+                  <span id="terminal-title">Terminal</span>
+                  <span class="chevron" aria-hidden="true"></span>
+                </button>
+              </h2>
+              <p class="metadata" id="terminal-context"></p>
+            </div>
+          </div>
+          <div class="terminal-header-actions">
+            <details class="terminal-display" id="terminal-display">
+              <summary class="control" aria-keyshortcuts="Alt+Shift+V" title="Terminal view (Alt+Shift+V)">View</summary>
+              <div class="terminal-menu">
+                <fieldset class="terminal-text-size">
+                  <legend>Text size</legend>
+                  <button class="control" id="terminal-smaller" type="button" aria-label="Smaller terminal text">A−</button>
+                  <output id="terminal-size"></output>
+                  <button class="control" id="terminal-larger" type="button" aria-label="Larger terminal text">A+</button>
+                </fieldset>
+                <button class="control" id="terminal-fit" type="button" aria-pressed="false" hidden>Fit width</button>
+                <button class="control terminal-expand" id="terminal-expand" type="button" aria-pressed="false">Expand</button>
+                <button class="control" id="terminal-find" type="button" aria-controls="terminal-findbar">Find output</button>
+                <button class="control" id="terminal-copy" type="button">Copy output</button>
+                <button class="control" id="terminal-link" type="button">Copy private link</button>
+                <button class="control" id="terminal-share" type="button" hidden>Share private link</button>
+                <button class="control" id="terminal-new" type="button" aria-haspopup="dialog" hidden>New agent here</button>
+                <button class="control" id="terminal-favorite" type="button" aria-pressed="false" hidden>Favorite lane</button>
+                <p class="metadata" id="terminal-feedback" role="status"></p>
+              </div>
+            </details>
+          <form method="dialog">
+            <button
+              class="control control-icon"
+              id="terminal-close"
+              type="submit"
+              autofocus
+              aria-label="Close terminal"
+              aria-keyshortcuts="Shift+Escape"
+              title="Close terminal (Shift+Esc)"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </form>
+          </div>
+        </header>
+        <div class="terminal-tools">
+          <div class="ui-update" data-ui-update hidden>
+            <p role="status"></p>
+            <button class="control control-primary" type="button">Reload Pitwall</button>
+          </div>
+          <p class="connection" id="terminal-connection" data-state="pending">
+            <span class="signal" aria-hidden="true"></span>
+            <span id="terminal-status" role="status">Connecting</span>
+          </p>
+          <fieldset class="terminal-actions">
+            <legend class="sr-only">Terminal mode and display</legend>
+            <button class="control" id="terminal-control" type="button" hidden>Enable input</button>
+            <button class="control" id="terminal-reply" type="button" aria-keyshortcuts="Alt+Shift+C" hidden>Reply</button>
+            <button class="control control-quiet" id="terminal-wrap" type="button" aria-pressed="false">Wrap</button>
+            <button class="control control-quiet" id="terminal-follow" type="button">Pause</button>
+          </fieldset>
+        </div>
+        <section class="terminal-request" id="terminal-request" aria-label="Lane activity" hidden>
+          <div class="terminal-request-copy" aria-live="polite" aria-atomic="true">
+            <p class="metadata" id="terminal-request-position"></p>
+            <p id="terminal-request-question"></p>
+          </div>
+          <button class="control" id="terminal-next-request" type="button" hidden>Next request</button>
+          <button class="control" id="terminal-review" type="button" hidden>Mark as read</button>
+        </section>
+        <search class="terminal-findbar" id="terminal-findbar" aria-label="Find in terminal output" hidden>
+          <label class="sr-only" for="terminal-find-query">Find in output</label>
+          <input type="search" id="terminal-find-query" maxlength="128" placeholder="Find in output" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <span class="metadata" id="terminal-find-status" role="status"></span>
+          <button class="control control-icon" type="button" id="terminal-find-prev" aria-label="Previous match">↑</button>
+          <button class="control control-icon" type="button" id="terminal-find-next" aria-label="Next match">↓</button>
+          <button class="control control-icon" type="button" id="terminal-find-close" aria-label="Close output search">×</button>
+        </search>
+        <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the terminal output. -->
+        <section id="terminal-viewport" class="terminal-output" tabindex="0" aria-label="Read-only terminal output">
+          <pre id="terminal-output"></pre>
+        </section>
+        <section class="terminal-interactive" id="terminal-interactive" aria-label="Interactive terminal" tabindex="-1" hidden>
+          <div id="terminal-screen"></div>
+        </section>
+        <fieldset class="terminal-keys" id="terminal-keys" hidden disabled>
+          <legend class="sr-only">Terminal keyboard controls</legend>
+          <button type="button" class="control" data-key="keyboard">Keyboard</button>
+          <button type="button" class="control" data-key="Escape">Esc</button>
+          <button type="button" class="control" data-key="Tab">Tab</button>
+          <button type="button" class="control" data-key="ctrl" id="terminal-ctrl" aria-pressed="false">Ctrl</button>
+          <button type="button" class="control" data-key="Left" aria-label="Left arrow">←</button>
+          <button type="button" class="control" data-key="Up" aria-label="Up arrow">↑</button>
+          <button type="button" class="control" data-key="Down" aria-label="Down arrow">↓</button>
+          <button type="button" class="control" data-key="Right" aria-label="Right arrow">→</button>
+          <button type="button" class="control" data-key="Enter">Enter</button>
+        </fieldset>
+      </div>
+      </div>
+    </dialog>
+    <dialog id="launch" aria-labelledby="launch-title">
+      <header class="launch-header">
+          <h2 id="launch-title" tabindex="-1">New agent</h2>
+          <form method="dialog">
+            <button type="submit" class="control control-icon control-quiet" aria-label="Close new agent"><span aria-hidden="true">×</span></button>
+          </form>
+      </header>
+      <form id="launch-form" class="launch-form">
+        <div class="launch-body">
+          <div id="launch-fields" class="launch-fields">
+            <div class="launch-field">
+              <label for="launch-project">Project</label>
+              <div id="launch-picker"></div>
+              <p class="metadata project-path" id="launch-project-path" hidden></p>
+            </div>
+            <fieldset class="launch-field launch-agents">
+              <legend>Agent</legend>
+              <div class="agent-options" id="launch-agent"></div>
+            </fieldset>
+            <div class="launch-field">
+              <label class="launch-draft-label" for="launch-prompt">First prompt <span class="metadata">Optional</span></label>
+              <textarea id="launch-prompt" rows="3" maxlength="4096" placeholder="What should the agent work on?"></textarea>
+            </div>
+          </div>
+          <div class="launch-feedback" id="launch-feedback">
+            <span class="signal" aria-hidden="true"></span>
+            <p id="launch-status" role="status"></p>
+          </div>
+        </div>
+        <footer class="launch-actions">
+          <button type="button" class="control control-quiet" id="launch-clear" hidden>Clear check</button>
+          <button type="submit" class="control control-solid" id="launch-submit" disabled>Start agent</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="new-agent" class="alerts-dialog" aria-labelledby="new-agent-title">
+      <div class="alerts-content">
+        <header class="alerts-header">
+          <h2 id="new-agent-title">New agent</h2>
+          <form method="dialog">
+            <button type="submit" class="control control-icon" aria-label="Close new agent" autofocus>×</button>
+          </form>
+        </header>
+        <p class="metadata">Start in the same folder and workspace as <strong id="new-agent-target"></strong>.</p>
+        <form id="new-agent-form" class="agent-create">
+          <label for="new-agent-kind">Agent</label>
+          <div class="select-field">
+            <select id="new-agent-kind" required disabled></select>
+            <span class="chevron" aria-hidden="true"></span>
+          </div>
+          <p class="metadata" id="new-agent-status" role="status"></p>
+          <footer class="terminal-compose-actions">
+            <button type="button" class="control control-quiet" id="new-agent-dismiss" hidden>Clear check</button>
+            <button type="submit" class="control control-solid" disabled>Start agent</button>
+          </footer>
+        </form>
+      </div>
+    </dialog>
+    <dialog id="lane-switcher" class="alerts-dialog" aria-labelledby="lane-switcher-title">
+      <div class="alerts-content">
+        <header class="alerts-header">
+          <h2 id="lane-switcher-title">Switch lane</h2>
+          <form method="dialog">
+            <button type="submit" class="control control-icon" aria-label="Close lane switcher">×</button>
+          </form>
+        </header>
+        <search>
+          <form id="lane-switch-form" class="search">
+            <span class="search-icon" aria-hidden="true"></span>
+            <label class="sr-only" for="lane-switch-search">Find a terminal</label>
+            <input id="lane-switch-search" type="search" placeholder="Find a terminal" autocomplete="off" spellcheck="false">
+          </form>
+        </search>
+        <p id="lane-switch-empty" class="metadata" role="status" hidden>No matching terminals.</p>
+        <ul class="lane-switch-options" id="lane-switch-options" aria-label="Available terminals"></ul>
+      </div>
+    </dialog>
+    <dialog id="terminal-compose" class="terminal-compose" aria-labelledby="terminal-compose-title">
+      <form id="terminal-compose-form">
+        <h2 id="terminal-compose-title">Reply</h2>
+        <div class="ui-update" data-ui-update hidden>
+          <p role="status"></p>
+          <button class="control control-primary" type="button">Reload Pitwall</button>
+        </div>
+        <p id="terminal-compose-target" class="metadata"></p>
+        <label class="sr-only" for="terminal-compose-text">Text to insert</label>
+        <textarea id="terminal-compose-text" rows="5" maxlength="4096" autocomplete="off" autocapitalize="sentences" spellcheck="true"
+          aria-describedby="terminal-compose-hint terminal-compose-status" placeholder="Follow-up or command" autofocus></textarea>
+        <p id="terminal-compose-hint" class="metadata">Type or use the mic on your device keyboard. Review the text and press Enter in the terminal to send it.</p>
+        <p id="terminal-compose-status" class="metadata" role="status"></p>
+        <div class="terminal-compose-actions">
+          <button id="terminal-compose-recover" class="control control-quiet" type="button" hidden>Recover older draft</button>
+          <button id="terminal-compose-checked" class="control control-quiet" type="button" hidden>I checked the terminal</button>
+          <button id="terminal-compose-close" class="control control-quiet" type="button">Close</button>
+          <button id="terminal-compose-check-delivery" class="control control-primary" type="button" hidden>Check insertion</button>
+          <button id="terminal-compose-insert" class="control control-primary" type="submit" disabled>Insert text</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

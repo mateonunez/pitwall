@@ -64,9 +64,15 @@ scan_window_drafts() {
     done
 }
 
-# Move whole agent tabs only, and defer while a client can see the tab.
-ROUTE_AGENT="#{||:#{m/r:#{@pitwall_agent_regex},#{pane_current_command}},#{&&:#{||:#{@pitwall_session},$HERMES_TITLE},#{?#{m/r:^(-?(sh|bash|dash|zsh|fish|ksh|csh|tcsh)|login)\$,#{pane_current_command}},0,1}}}"
-ROUTE_LANES="#{?#{m:*-*,#{P:#{?#{&&:#{?pane_dead,0,1},#{&&:$ROUTE_AGENT,#{m/r:^(asking|done|working|idle)$,#{E:@pitwall-state-fmt}}}},x,-}}},0,1}"
+REVIEW_UNREAD='#{==:#{E:@pitwall-state-fmt},done}'
+PANE_SHELL='#{m/r:^(-?(sh|bash|dash|zsh|fish|ksh|tcsh)|login)$,#{pane_current_command}}'
+ACKNOWLEDGED_RESULT='#{&&:#{==:#{E:@pitwall-state-fmt},idle},#{@pitwall_reviewed}}'
+TRACKED_STATE='#{m/r:^(asking|working|done)$,#{E:@pitwall-state-fmt}}'
+# tmux can report the shell wrapper of a tracked agent as the pane's current command.
+TRACKED_SHELL="#{&&:$PANE_SHELL,#{&&:#{@pitwall_session},#{&&:#{@pitwall_harness},#{&&:#{==:#{window_panes},1},#{&&:#{@pitwall_managed_bucket},#{||:$TRACKED_STATE,$ACKNOWLEDGED_RESULT}}}}}}"
+# Move whole agent tabs and defer while a client can see the tab.
+LIVE_AGENT="#{||:#{m/r:#{@pitwall_agent_regex},#{pane_current_command}},#{&&:#{||:#{@pitwall_session},$HERMES_TITLE},#{?$PANE_SHELL,0,1}}}"
+ROUTE_LANES="#{?#{m:*-*,#{P:#{?#{&&:#{?pane_dead,0,1},#{&&:#{||:$LIVE_AGENT,$TRACKED_SHELL},#{m/r:^(asking|done|working|idle)$,#{E:@pitwall-state-fmt}}}},x,-}}},0,1}"
 ROUTE_STATE='#{E:@pitwall-window-fmt}'
 ROUTE_REST="#{?#{==:$ROUTE_STATE,done},review,#{?$DRAFT_TABS,draft,$ROUTE_STATE}}"
 ROUTE_BUCKET="#{?#{==:$ROUTE_STATE,asking},needs-you,#{?#{==:$ROUTE_STATE,working},working,#{?$WINDOW_MONITOR,monitoring,$ROUTE_REST}}}"
@@ -75,9 +81,13 @@ REVIEW_VISIBLE="#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_ATTACHED,#{?wi
 REVIEW_VISIT='#{?#{@pitwall_review_visit},#{@pitwall_review_visit},0}'
 REVIEW_NEXT="#{e|+|:$REVIEW_VISIT,1}"
 REVIEW_GENERATION='#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}'
-REVIEW_RESULT="#{pane_pid}:#{?#{@pitwall_session},#{@pitwall_session},-}:#{?#{@pitwall_since},#{@pitwall_since},0}:$REVIEW_GENERATION"
+REVIEW_REVISION="#{?#{@pitwall_since},#{@pitwall_since},0}:$REVIEW_GENERATION"
+RESULT_SAVED='#{&&:#{!=:#{@pitwall_result_since},},#{==:#{@pitwall_result_session},#{@pitwall_session}}}'
+RESULT_REVISION="#{?$RESULT_SAVED,#{@pitwall_result_since}:$REVIEW_GENERATION,#{?#{==:#{E:@pitwall-state-fmt},done},$REVIEW_REVISION,}}"
+RESULT_OUTCOME="#{?$RESULT_SAVED,#{@pitwall_result_outcome},#{?#{==:#{@pitwall_failed},1},failed,done}}"
+RESULT_REVIEWED="#{?$RESULT_SAVED,#{@pitwall_result_reviewed},}"
+REVIEW_RESULT="#{pane_pid}:#{?#{@pitwall_session},#{@pitwall_session},-}:$REVIEW_REVISION"
 REVIEW_SECONDS='#{?#{==:#{@pitwall-review-after},},10,#{@pitwall-review-after}}'
-REVIEW_UNREAD='#{==:#{E:@pitwall-state-fmt},done}'
 REVIEWED='#{m:*x*,#{P:#{?#{@pitwall_reviewed},x,}}}'
 ROUTE_READY="#{?#{window_id},#{&&:#{==:#{@pitwall_automanaged},on},#{&&:$ROUTE_LANES,#{?#{||:#{window_linked},$ROUTE_ATTACHED},0,1}}},0}"
 ROUTE_NEEDED="#{&&:$ROUTE_READY,#{!=:#{@pitwall_managed_bucket},$ROUTE_BUCKET}}"
@@ -187,10 +197,11 @@ EOF
   fi
 
   # Keep the original index and the window ID, since the source can reuse that index after the move.
-  home='#{?#{@pitwall_managed_workspace},#{@pitwall_managed_workspace},#{session_name}}'
+  home='#{?#{@pitwall_managed_workspace},#{@pitwall_managed_workspace},#{?#{@pitwall_managed_bucket},,#{session_name}}}'
+  record_home="#{&&:#{?#{@pitwall_managed_origin},0,1},#{?$home,1,0}}"
   guard="#{?$ROUTE_READY,#{&&:#{==:$ROUTE_BUCKET,$base},$idle_guard},0}"
   tmux if-shell -F -t "$win" "$guard" \
-    "if-shell -F -t '$win' '#{?@pitwall_managed_origin,0,1}' { set -wF -t '$win' @pitwall_managed_index '#{window_index}#{window_id}'; set -wF -t '$win' @pitwall_managed_origin '$home' }; move-window -d -s '$win' -t '$dest_id:'" 2>/dev/null || true
+    "if-shell -F -t '$win' '$record_home' { set -wF -t '$win' @pitwall_managed_index '#{window_index}#{window_id}'; set -wF -t '$win' @pitwall_managed_origin '$home' }; move-window -d -s '$win' -t '$dest_id:'" 2>/dev/null || true
   if [ "$(tmux display -p -t "$win" '#{session_id}' 2>/dev/null)" = "$dest_id" ]; then
     [ -n "$origin_index" ] || follow "$win"
     prune_empty "$dest_id"

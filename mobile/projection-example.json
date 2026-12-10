@@ -1,0 +1,39 @@
+{
+  "available": true,
+  "count": 1,
+  "files": [
+    {
+      "status": "M",
+      "name": ".github/workflows/checks.yml",
+      "preview": true
+    }
+  ],
+  "projection": {
+    "title": "GitHub Actions jobs: checks.yml",
+    "before": "550692ede42dfdb2dc56aeb3a3d53d0e9e475920",
+    "after": "ba4042ca2c7df0f76c1bf35ad03aba33808911a7",
+    "changes": [
+      {
+        "label": "island",
+        "kind": "job",
+        "status": "added",
+        "files": [
+          ".github/workflows/checks.yml"
+        ]
+      },
+      {
+        "label": "workflow_call → island",
+        "kind": "triggers",
+        "status": "added",
+        "files": [
+          ".github/workflows/checks.yml"
+        ]
+      }
+    ],
+    "truncated": false
+  },
+  "patch": {
+    "diff": "diff --git a/.github/workflows/checks.yml b/.github/workflows/checks.yml\nindex 7127620..20ba3c1 100644\n--- a/.github/workflows/checks.yml\n+++ b/.github/workflows/checks.yml\n@@ -19,10 +19,22 @@ jobs:\n         run: sudo apt-get update -q && sudo apt-get install -yq tmux\n       - name: Syntax\n         run: |\n-          for script in pitwall.tmux bin/pitwall bin/pitwall-hook bin/pitwall-tick bin/pitwall-sys lib/pitwall-features.sh lib/pitwall-preview.sh lib/pitwall-settings.sh test/run.sh; do\n+          for script in pitwall.tmux bin/pitwall bin/pitwall-hook bin/pitwall-tick bin/pitwall-sys lib/pitwall-features.sh lib/pitwall-preview.sh lib/pitwall-settings.sh macos/run.sh test/run.sh; do\n             sh -n \"$script\" || exit 1\n           done\n           bash -n bin/pitwall-dash\n           python3 -m py_compile bin/pitwall-stats bin/pitwall-quota bin/pitwall-usage lib/pitwall_panel.py plugins/opentimeline/bin/opentimeline test/panels.py\n       - name: Checks\n         run: test/run.sh\n+\n+  island:\n+    runs-on: macos-15\n+    steps:\n+      - uses: actions/checkout@v7\n+        with:\n+          persist-credentials: false\n+      - name: Test and build the native workspace\n+        run: |\n+          bin/pitwall island --check\n+          swift test --package-path macos\n+          bin/pitwall island --build-only\n",
+    "truncated": false
+  }
+}

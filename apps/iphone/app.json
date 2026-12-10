@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Pitwall",
+    "slug": "pitwall",
+    "scheme": "pitwall",
+    "platforms": ["ios"],
+    "icon": "../../mobile/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.mateonunez.pitwall.mobile"
+    }
+  }
+}
