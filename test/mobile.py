@@ -572,6 +572,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert get(port, frame_path, authorized + [("Sec-Fetch-Site", "cross-site")])[0] == 403
             with event_stream(port, frame_path + "&heartbeat=1") as response:
                 frame = event_data(response)
+                assert frame and frame["bracketedPaste"] is False, frame
                 while (line := response.readline()) == b"\n":
                     pass
                 assert line == b"event: heartbeat\n", "an idle interactive terminal must show that its stream is live"

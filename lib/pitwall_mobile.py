@@ -93,7 +93,9 @@ RESULT_SAVED = "#{&&:#{!=:#{@pitwall_result_since},},#{==:#{@pitwall_result_sess
 RESULT_GENERATION = "#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}"
 CURRENT_RESULT = (f"#{{?{RESULT_SAVED},#{{@pitwall_result_since}}:{RESULT_GENERATION},"
                   f"#{{?#{{==:#{{E:@pitwall-state-fmt}},done}},{CURRENT_REVIEW},}}}}")
-FRAME = "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{keypad_cursor_flag} #{keypad_flag} #{bracket_paste_flag}"
+# Older tmux versions leave unsupported format variables empty.
+FRAME = ("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} "
+         "#{?#{==:#{cursor_flag},0},0,1} #{?keypad_cursor_flag,1,0} #{?keypad_flag,1,0} #{?bracket_paste_flag,1,0}")
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 TEXT_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
