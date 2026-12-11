@@ -9,7 +9,7 @@ Tap **New agent** to search the Mac's available projects and agents. After the a
 Use **Find lanes** to search by lane name, project, workspace, agent, or status. You can combine search with a filter such as **Needs you** or **Favorites**. The app keeps your search and filter when you return from a terminal.
 
 1. Run [Pitwall mobile with Tailscale Serve](../../README.md#use-pitwall-on-mobile). Open its HTTPS address on the phone to verify access.
-2. In this directory, install dependencies and give the development build that exact HTTPS origin.
+2. With Node 22.13+ on the 22 line, 24.3+ on the 24 line, or 26 or newer, install dependencies in this directory and give the development build that exact HTTPS origin.
 
    ```sh
    npm ci

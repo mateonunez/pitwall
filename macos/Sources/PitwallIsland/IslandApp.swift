@@ -301,6 +301,18 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showOptions() {
         guard let view = panel.contentView else { return }
         let menu = NSMenu(title: "Pitwall options")
+        let canBookmarkLane = model.selectedItem?.lane?.agentSession?.isEmpty == false && model.snapshot?.server != nil
+        for (title, action, enabled) in [
+            ("Bookmark selected lane…", #selector(bookmarkSelected), canBookmarkLane),
+            ("Bookmark all lanes…", #selector(bookmarkAll), model.snapshot?.lanes?.isEmpty == false),
+            ("Resume a bookmark…", #selector(resumeBookmark), true),
+        ] {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled && !model.opening
+        }
+        menu.autoenablesItems = false
+        menu.addItem(.separator())
         let shortcut = menu.addItem(withTitle: "Open with Control-Shift-Space",
                                     action: #selector(toggleWorkspaceShortcut), keyEquivalent: "")
         shortcut.target = self
@@ -315,6 +327,77 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleWorkspaceShortcut() { setShortcut(!model.shortcutEnabled) }
     @objc private func quitIsland() { NSApp.terminate(nil) }
+
+    @objc private func bookmarkSelected() {
+        guard let lane = model.selectedItem?.lane, let session = lane.agentSession, !session.isEmpty else { return }
+        saveBookmark(title: "Bookmark \(lane.window)", pane: lane.id, session: session)
+    }
+
+    @objc private func bookmarkAll() { saveBookmark(title: "Bookmark all lanes", pane: "--all") }
+
+    private func saveBookmark(title: String, pane: String, session: String = "") {
+        guard let server = model.snapshot?.server else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "Give the bookmark a name using letters, numbers, dashes, underscores or periods."
+        let field = NSTextField(string: "lanes-\(Int(Date().timeIntervalSince1970))")
+        field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+        field.setAccessibilityLabel("Bookmark name")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        runBookmark(["save", field.stringValue, pane, server, session]) { [weak self] in self?.showBookmarkNotice($0) }
+    }
+
+    @objc private func resumeBookmark() {
+        let server = model.snapshot?.server
+        runBookmark(["list"]) { [weak self] output in
+            guard let self else { return }
+            let names = output.split(separator: "\n").map(String.init)
+            guard !names.isEmpty else { showBookmarkNotice("No manual bookmarks yet."); return }
+            let alert = NSAlert()
+            alert.messageText = "Resume a bookmark"
+            alert.informativeText = "Pitwall opens saved conversations that aren’t already running."
+            let options = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26), pullsDown: false)
+            options.addItems(withTitles: names)
+            options.setAccessibilityLabel("Bookmark")
+            alert.accessoryView = options
+            alert.addButton(withTitle: "Resume")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, let name = options.titleOfSelectedItem else { return }
+            let arguments = ["resume", name] + (server.map { ["", $0] } ?? [])
+            runBookmark(arguments) { [weak self] in self?.showBookmarkNotice($0) }
+        }
+    }
+
+    private func runBookmark(_ arguments: [String], success: @escaping (String) -> Void) {
+        guard !model.opening else { return }
+        model.opening = true
+        let pitwall = pitwall
+        let environment = environment
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try PitwallSnapshot.bookmark(arguments, pitwall: pitwall, environment: environment) }
+            }.value
+            guard let self else { return }
+            model.opening = false
+            switch result {
+            case .success(let output): success(output)
+            case .failure(let error):
+                setExpanded(true)
+                model.recoveryNotice = nil
+                model.jumpError = error.localizedDescription
+            }
+        }
+    }
+
+    private func showBookmarkNotice(_ notice: String) {
+        setExpanded(true)
+        model.jumpError = nil
+        model.recoveryNotice = notice
+    }
 
     private func removeShortcut() {
         if let hotKey { UnregisterEventHotKey(hotKey) }

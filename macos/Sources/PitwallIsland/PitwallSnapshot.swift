@@ -41,6 +41,13 @@ struct Lane: Decodable, Equatable, Identifiable {
     var tab: String?
     var origin: String?
     var server: String?
+    var agentSession: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, state, session, window, harness, task, monitoring, failed, favorite, urgent, folder
+        case labels, question, choices, draft, tab, origin, server
+        case agentSession = "agent_session"
+    }
 
     var project: String { origin.flatMap { $0.isEmpty ? nil : $0 } ?? session }
     var isUnread: Bool { state == "done" }
@@ -286,7 +293,7 @@ struct PitwallSnapshot: Equatable {
         var result = snapshot(lanes: nil, metadata: metadata, defaultLayout: layout)
         guard let server = result.server else { return result }
         do {
-            let output = try IslandCommand.run(pitwall, ["ls", "--json"], environment)
+            let output = try IslandCommand.run(pitwall, ["ls", "--json", "--agent-session"], environment)
             guard output.status == 0 else {
                 result.connectionIssue = "Pitwall lanes unavailable. Load Pitwall in this tmux server and refresh."
                 return result
@@ -335,7 +342,7 @@ struct PitwallSnapshot: Equatable {
     static func savedLanes(on server: String, archive: Bool = false, pitwall: String,
                            environment: [String: String]) throws(JumpError) -> [SavedLane] {
         let arguments = ["--list", "--server", server] + (archive ? ["--all"] : [])
-        return SavedLane.parse(try restoreCommand(arguments, pitwall: pitwall, environment: environment),
+        return SavedLane.parse(try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment),
                                on: server, archive: archive)
     }
 
@@ -344,15 +351,19 @@ struct PitwallSnapshot: Equatable {
     ) throws(JumpError) {
         let arguments = ["--one", lane.sessionID, "--server", lane.server, "--record", lane.record]
             + (lane.inArchive ? ["--closed"] : [])
-        _ = try restoreCommand(arguments, pitwall: pitwall, environment: environment)
+        _ = try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment)
     }
 
-    private static func restoreCommand(
+    static func bookmark(_ arguments: [String], pitwall: String, environment: [String: String]) throws(JumpError) -> String {
+        try recoveryCommand(["bookmark"] + arguments, pitwall: pitwall, environment: environment)
+    }
+
+    private static func recoveryCommand(
         _ arguments: [String], pitwall: String, environment: [String: String]
     ) throws(JumpError) -> String {
         let output: (status: Int32, data: Data)
         do {
-            output = try IslandCommand.run(pitwall, ["restore"] + arguments, environment,
+            output = try IslandCommand.run(pitwall, arguments, environment,
                                            includeErrors: true, timeout: .seconds(25))
         } catch {
             throw JumpError(message: error.rawValue)

@@ -69,7 +69,7 @@ EOF
 resolve() {
   c=$CWD p=''
   if [ -n "$sid" ]; then
-    p=$(tmux list-panes -a -f "#{==:#{@pitwall_session},$sid}" -F '#{pane_id}' 2>/dev/null |
+    p=$(tmux list-panes -a -f "#{&&:#{==:#{@pitwall_session},$sid},#{?pane_dead,0,#{||:#{@pitwall_resume_pending},#{!=:#{@pitwall_state},gone}}}}" -F '#{pane_id}' 2>/dev/null |
       awk '!seen[$0]++ { p=$0; n++ } END { if (n == 1) print p; else if (n > 1) print "ambiguous" }')
     [ "$p" = ambiguous ] && return
     if [ -z "$p" ] && [ "$harness" = hermes ]; then
@@ -207,7 +207,9 @@ resolved_pane=''
 if pane_info; then
   if [ "$harness" = codex ] && [ -n "$sid" ]; then
     hinted=${info#*"$TAB"}
-    [ "${hinted%%"$TAB"*}" = "$sid" ] || { TMUX_PANE=$(resolve) && pane_info || exit 0; }
+    if [ "${hinted%%"$TAB"*}" != "$sid" ] || [ "${info%%"$TAB"*}" = gone ]; then
+      TMUX_PANE=$(resolve) && pane_info || exit 0
+    fi
   fi
 else
   TMUX_PANE=$(resolve) && pane_info || exit 0

@@ -101,10 +101,10 @@ ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]
 TEXT_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
-def read_command(args, env):
+def read_command(args, env, *, timeout=3):
     return subprocess.run(
         args, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-        check=True, timeout=3, encoding="utf-8", errors="replace",
+        check=True, timeout=timeout, encoding="utf-8", errors="replace",
     ).stdout
 
 
@@ -134,7 +134,7 @@ def read_lanes(workspace, roots, exact_roots, env):
         args.extend(("--root", root))
     for root in exact_roots:
         args.extend(("--exact-root", root))
-    return json.loads(read_command(args, env))
+    return json.loads(read_command(args, dict(env, PITWALL_LS_PINNED_ROOTS="1")))
 
 
 def lane_state(row):
@@ -167,6 +167,10 @@ def lane_result(row):
     return {"id": revision, "completedAt": int(revision.split(":")[0]) or None,
             "outcome": "failed" if row.get("result_outcome") == "failed" else "done",
             "reviewedAt": row.get("result_reviewed_at")}
+
+
+def bookmarks_enabled(args):
+    return args.control and not (args.workspace or args.root or args.exact_root)
 
 
 def snapshot(args, env):
@@ -215,7 +219,8 @@ def snapshot(args, env):
             output = ""
         quotas = usage_rows(output, now)
     title = args.workspace or ("Projects" if args.root or args.exact_root else "All agents")
-    return {"workspace": title, "updatedAt": now, "lanes": lanes, "usage": quotas, "control": args.control}
+    return {"workspace": title, "updatedAt": now, "lanes": lanes, "usage": quotas, "control": args.control,
+            "bookmarks": bookmarks_enabled(args)}
 
 
 def scoped_lane(args, env, target, conversation=None):
@@ -285,6 +290,27 @@ def saved_lanes(args, env, key):
         entries.append(({"id": choice, "receiptKey": receipt_key, "agent": agent[:30], "name": name[:100],
                          "workspace": workspace[:100], "updatedAt": int(updated)}, sid, server, record))
     return sorted(entries, key=lambda entry: entry[0]["updatedAt"], reverse=True)
+
+
+def bookmark_action(args, env, payload):
+    action, name = payload["action"], payload["name"]
+    if action not in ("save", "resume") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        raise ValueError("Invalid bookmark.")
+    server = read_command(["tmux", "display-message", "-p", "#{pid}:#{start_time}"], env).strip()
+    if not REVIEW_REVISION.fullmatch(server):
+        raise ValueError("Workspace unavailable.")
+    command = [str(ROOT / "bin/pitwall"), "bookmark", action, name]
+    if action == "resume":
+        command.extend(("", server))
+    elif "lane" in payload:
+        target, conversation = payload["lane"], payload["conversation"]
+        if not TARGET.fullmatch(target) or not RECOVERY_KEY.fullmatch(conversation):
+            raise ValueError("Invalid lane.")
+        row = scoped_lane(args, env, target, conversation)
+        command.extend((row["id"], server, row["agent_session"]))
+    else:
+        command.extend(("--all", server))
+    return read_command(command, env, timeout=15).strip().splitlines()[-1]
 
 
 def resume_agent(args, env, choice, key):
@@ -742,7 +768,7 @@ def result_evidence(args, env, target, revision, conversation, file=None, compar
         folder, repositories = review_repository(row, env, repository)
     git, git_env = review_git(dict(row, folder=str(folder)), env)
     projection = None
-    if file is None or comparison:
+    if comparison or automatic:
         stored = read_review_projection(env, row, target, revision, conversation, repository)
         if comparison and (not stored or stored["id"] != comparison):
             stored = read_review_projection(env, row, target, revision, conversation, repository, automatic=True)
@@ -756,8 +782,8 @@ def result_evidence(args, env, target, revision, conversation, file=None, compar
         raise ValueError("Comparison has changed")
     reason = None
     entries = []
-    refs = [projection["before"], projection["after"]] if projection else ["HEAD"]
     if projection:
+        refs = [projection["before"], projection["after"]]
         changes = read_command(git + ["diff", "--name-status", "-z", "--no-ext-diff", "--no-textconv",
                                       "--no-renames", "--ignore-submodules=all", *refs, "--", "."], git_env)
         fields = changes.split("\0")[:-1]
@@ -789,11 +815,9 @@ def result_evidence(args, env, target, revision, conversation, file=None, compar
         command = ["git", "-c", "core.fsmonitor=false", "-c", "core.bigFileThreshold=1m",
                    "--literal-pathspecs", "-C", root, "diff", "--no-ext-diff", "--no-textconv",
                    "--no-color", "--no-renames", "--ignore-submodules=all"]
-        try:
+        if projection:
             patch = read_command(command + refs + ["--", file], git_env)
-        except subprocess.CalledProcessError as error:
-            if projection or "bad revision 'HEAD'" not in error.stderr:
-                raise
+        else:
             patch = read_command(command + ["--cached", "--", file], git_env)
             patch += read_command(command + ["--", file], git_env)
         limit = 48 * 1024
@@ -1480,6 +1504,13 @@ def serve(args, env):
                                 heartbeat="workspace" if url.query else None)
                 finally:
                     workspace_streams.release()
+            elif bookmarks_enabled(args) and self.path == "/api/bookmarks":
+                try:
+                    names = read_command([str(ROOT / "bin/pitwall"), "bookmark", "list"], env).splitlines()
+                except SNAPSHOT_ERRORS:
+                    self.reply(503, b"Bookmarks unavailable.")
+                else:
+                    self.reply(200, json.dumps(names).encode(), "application/json")
             elif args.control and self.path == "/api/recovery":
                 try:
                     rows = [entry[0] for entry in saved_lanes(args, env, control_token)]
@@ -1647,12 +1678,13 @@ def serve(args, env):
             is_favorite = args.control and self.path == "/api/lane/favorite"
             is_takeover = args.control and self.path == "/api/lane/takeover"
             is_restore = args.control and self.path == "/api/lane/restore"
+            is_bookmark = bookmarks_enabled(args) and self.path == "/api/lane/bookmark"
             is_start = args.control and self.path == "/api/lane/start"
             is_request_status = args.control and self.path == "/api/lane/request-status"
             push_route = push and self.path in ("/api/push/subscription", "/api/push/status",
                                                 "/api/push/test", "/api/push/settings")
             if not (is_input or is_release or is_review or is_result_review or is_favorite or is_takeover or is_restore or is_start
-                    or is_request_status or is_projection or push_route):
+                    or is_bookmark or is_request_status or is_projection or push_route):
                 self.reply(404, b"Not found.")
                 return
             origin = args.origin or f'http://{self.headers["Host"]}'
@@ -1675,6 +1707,14 @@ def serve(args, env):
                 if length <= 0 or (not is_projection and length > 8192):
                     raise ValueError("Invalid body length")
                 payload = json.loads(self.rfile.read(length))
+                if is_bookmark:
+                    try:
+                        message = bookmark_action(args, env, payload)
+                    except SNAPSHOT_ERRORS + (IndexError,):
+                        self.reply(409, b"Could not confirm the bookmark action.")
+                    else:
+                        self.reply(200, json.dumps({"message": message}).encode(), "application/json")
+                    return
                 if push_route:
                     if self.path == "/api/push/subscription":
                         push.update(payload)

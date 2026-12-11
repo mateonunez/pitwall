@@ -374,7 +374,7 @@ export function reviewQueue({ openTerminal, embedded, refresh }) {
         return response.json();
       };
       renderEvidence(worktree, loadPatch);
-      if (!worktree.available || worktree.projection) return;
+      if (!worktree.available) return;
       automaticStatus.textContent = 'Checking commit history…';
       try {
         let automatic = await requestEvidence(lane, request, undefined, '', repository, true);

@@ -52,6 +52,7 @@
               <span class="plus-icon" aria-hidden="true"></span> New agent
             </button>
             <button class="control control-quiet" id="recovery-open" type="button" aria-haspopup="dialog" hidden>Saved agents</button>
+            <button class="control control-quiet" id="bookmarks-open" type="button" aria-haspopup="dialog" hidden>Bookmarks</button>
             <a class="control control-quiet usage-link" id="usage-link" href="#limits" hidden>Usage <span aria-hidden="true">↓</span></a>
           </div>
         </header>
@@ -205,6 +206,25 @@
         <ul id="recovery-rows" class="lanes" aria-label="Saved agents" hidden></ul>
       </div>
     </dialog>
+    <dialog id="bookmarks" class="alerts-dialog" aria-labelledby="bookmarks-title">
+      <div class="alerts-content">
+        <header class="alerts-header">
+          <h2 id="bookmarks-title" tabindex="-1">Bookmarks</h2>
+          <form method="dialog"><button type="submit" class="control control-icon" aria-label="Close bookmarks">×</button></form>
+        </header>
+        <form id="bookmark-form" class="alerts-content">
+          <label for="bookmark-name">Bookmark name</label>
+          <div class="search"><input id="bookmark-name" autocomplete="off" required maxlength="64"></div>
+          <div class="page-actions"><button id="bookmark-save" class="control control-solid" type="submit">Bookmark all lanes</button></div>
+        </form>
+        <p id="bookmarks-status" class="metadata" role="status"></p>
+        <ul id="bookmark-list" class="lanes" aria-label="Bookmarks"></ul>
+        <form id="bookmark-confirm" class="page-actions" hidden>
+          <button id="bookmark-cancel" class="control" type="button">Cancel</button>
+          <button id="bookmark-resume" class="control control-solid" type="submit">Resume bookmark</button>
+        </form>
+      </div>
+    </dialog>
     <dialog id="alerts" class="alerts-dialog" aria-labelledby="alerts-title">
       <div class="alerts-content">
         <header class="alerts-header">
@@ -267,6 +287,7 @@
                 <button class="control" id="terminal-share" type="button" hidden>Share private link</button>
                 <button class="control" id="terminal-new" type="button" aria-haspopup="dialog" hidden>New agent here</button>
                 <button class="control" id="terminal-favorite" type="button" aria-pressed="false" hidden>Favorite lane</button>
+                <button class="control" id="terminal-bookmark" type="button" aria-haspopup="dialog" hidden>Bookmark this lane</button>
                 <p class="metadata" id="terminal-feedback" role="status"></p>
               </div>
             </details>

@@ -51,7 +51,7 @@ PRICE_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/pitwall/prices
 WS=() WS_bucket=() restorable=0
 S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=() saved_pid='' saved_ready=0 saved_git='' saved_git_id=''
 restore_record=''
-saved_archive='' saved_read_archive=''
+saved_archive='' saved_read_archive='' bookmark_job='' bookmark_session=''
 I_kind=() I_ref=() I_text=() I_key=() # the list: head (a section title), lane, ws, act, cmd
 cur=0 cur_sig='' auto_pick=1 top=0                # the cursor (an item, and what it points at), the first row shown
 mode=browse                           # browse · actions · move · agent · prompt · confirm · help
@@ -278,9 +278,13 @@ parse() {
 saved_start() {
   [ -z "$saved_pid" ] || return
   saved_read_archive=$saved_archive
-  set -- --list --server "${server/./:}"
-  [ "$saved_archive" != archive ] || set -- "$@" --all
-  "$PITWALL" restore "$@" >"$TMP/saved" 2>/dev/null &
+  if [ "$saved_archive" = bookmarks ]; then
+    "$PITWALL" bookmark list >"$TMP/saved" 2>/dev/null &
+  else
+    set -- --list --server "${server/./:}"
+    [ "$saved_archive" != archive ] || set -- "$@" --all
+    "$PITWALL" restore "$@" >"$TMP/saved" 2>/dev/null &
+  fi
   saved_pid=$!
 }
 
@@ -292,6 +296,7 @@ saved_poll() {
   S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=()
   local record harness sid dir workspace idx window pidx recorded_server updated
   while IFS= read -r record; do
+    if [ "$saved_archive" = bookmarks ]; then S_id+=("$record"); continue; fi
     IFS=$'\t' read -r harness sid dir workspace idx window pidx recorded_server updated <<<"$record"
     S_id+=("$sid") S_dir+=("$dir") S_harness+=("$harness") S_at+=("$updated")
     S_record+=("$record")
@@ -302,8 +307,9 @@ saved_poll() {
 }
 
 saved_open() {
-  feature_use restore-picker
+  [ "${1:-}" = bookmarks ] || feature_use restore-picker
   saved_archive=${1:-}
+  saved_read_archive=stale
   S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=()
   view=restore mode=browse query='' top=0 cur_sig='' notice='' saved_ready=0 saved_git_id=''
   saved_start
@@ -604,6 +610,9 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((n)); then item act "interrupt@$1" "Interrupt $ag (esc)" i; else item act "interrupt@$1" 'Interrupt the agent (esc)' i; fi
   if ((n)); then item act "restart@$1" "Restart $ag on their sessions" R; else item act "restart@$1" 'Restart the agent, resuming its session' R; fi
   item act "copy@$1" 'Copy the resume command' y
+  if ((!n)) && [ -n "${L_sid[$1]}" ] && [ "${L_state[$1]}" != gone ]; then
+    item act "bookmark-one@$1" 'Bookmark this lane…' b
+  fi
   if ((n)); then item act "close@$1" "Close $ln" x; item act "unselect@$1" 'Unselect all' ''; else item act "close@$1" 'Close the lane' x; fi
 }
 
@@ -1038,12 +1047,21 @@ build() {
   case $mode in
     browse)
       if [ "$view" = restore ]; then
-        if [ "$saved_archive" = archive ]; then section 'SAVED AGENTS'; else section 'RECOVERABLE LANES'; fi
+        case $saved_archive in
+          bookmarks) section 'BOOKMARKS' ;;
+          archive) section 'SAVED AGENTS' ;;
+          *) section 'RECOVERABLE LANES' ;;
+        esac
         for ((i = 0; i < ${#S_id[@]}; i++)); do
-          matches "${S_name[i]} ${S_harness[i]} ${S_dir[i]} ${S_id[i]}" && item saved "${S_id[i]}" "${S_name[i]}" "$i"
+          if [ "$saved_archive" = bookmarks ]; then
+            matches "${S_id[i]}" && item bookmark "${S_id[i]}" "${S_id[i]}"
+          else matches "${S_name[i]} ${S_harness[i]} ${S_dir[i]} ${S_id[i]}" && item saved "${S_id[i]}" "${S_name[i]}" "$i"; fi
         done
         if ((${#I_kind[@]} == 1)); then
-          if ((!saved_ready)); then t='Reading saved lanes…'
+          if [ "$saved_archive" = bookmarks ]; then
+            if ((!saved_ready)); then t='Reading bookmarks…'
+            elif [ -n "$query" ]; then t='No bookmark matches'; else t='No bookmarks yet'; fi
+          elif ((!saved_ready)); then t='Reading saved lanes…'
           elif [ "$saved_archive" = archive ]; then
             if [ -n "$query" ]; then t='No saved agent matches'; else t='No saved agents'; fi
           elif [ -n "$query" ]; then t='No recoverable lane matches'
@@ -1099,6 +1117,8 @@ build() {
         fi
         if ((restorable)); then section 'TO RESTORE'; item cmd restore "Find a recoverable lane ($restorable)" s; fi
         section 'COMMANDS'
+        item cmd bookmarks 'Browse bookmarks' ''
+        item cmd bookmark-all 'Bookmark all lanes…' ''
         item cmd settings 'Open Settings' ''
         item cmd integrations 'Open Plugins' ''
         item cmd newws 'New workspace…' c
@@ -1145,6 +1165,8 @@ build() {
         [ -n "$last_move" ] && matches 'undo last move back' && words $last_move && item cmd undo "Undo the last move ($nw tab$( ((nw > 1)) && echo s) back)" u
         matches 'restore saved recoverable lanes back tmux' && item cmd restore 'Find a recoverable lane' s
         matches 'archive history saved agent session closed older reopen' && item cmd archive 'Find a saved agent' ''
+        matches 'browse resume manual bookmarks' && item cmd bookmarks 'Browse bookmarks' ''
+        matches 'bookmark save all lanes session' && item cmd bookmark-all 'Bookmark all lanes…' ''
         item cmd newws "New workspace «${query}»" c
         matches 'keys help every' && item cmd help 'Every key' '?'
       fi
@@ -1385,6 +1407,10 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       else t=${L_task[ref]:0:$((w - 8))}; line="      ${DIM}${t}${R}"; plain=$((6 + ${#t})); fi
       ;;
     pipe) line="  ${DIM}│${R}"; plain=3 ;;
+    bookmark)
+      t=${I_text[$1]:0:$((w - 5))}; hl "$t"
+      line="  ${AMBER}◇${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
+      ;;
     saved)
       local saved=${I_key[$1]}
       t=${I_text[$1]:0:$((w - 16))}
@@ -1658,6 +1684,10 @@ side() { # side <width> → R_lines (array of drawn lines)
     elif [ "$k" = prow ] || [ "$k" = cmd ]; then R_lines+=('' "${DIM}SELECTED${R}"); fi
   fi
   case $k in
+    bookmark)
+      R_lines+=("${BOLD}${ref}${R}")
+      say 'Opens saved conversations that are not already running.'
+      ;;
     saved)
       i=${I_key[cur]}
       upper "${S_name[i]}"; R_lines+=("${BOLD}${u}${R}")
@@ -1874,8 +1904,11 @@ footer() {
       local prev_view='shift-tab:previous'
       neighbor_view 1
       if [ "$view" = restore ]; then
-        if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' "$nav_hint" "esc:$esc_does"
-        else chips "esc:$esc_does"; fi
+        case ${I_kind[cur]-} in
+          saved) chips '⏎:review restore' "$nav_hint" "esc:$esc_does" ;;
+          bookmark) chips '⏎:review resume' "$nav_hint" "esc:$esc_does" ;;
+          *) chips "esc:$esc_does" ;;
+        esac
       elif [ "$view" = settings ] || [ "$view" = integrations ]; then
         case ${I_kind[cur]-} in
           setting) chips '⏎:edit' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
@@ -1974,7 +2007,11 @@ draw() {
   [ -n "$plugin_name" ] && hint="$plugin_name · ${PV_hint[${view#p}]:-filter items}"
   [ "$view" = usage ] && hint="Usage · ${u_status:-find sessions: lane, workspace, agent, model}"
   if [ "$view" = restore ]; then
-    if [ "$saved_archive" = archive ]; then hint='find a saved agent'; else hint='find a recoverable lane'; fi
+    case $saved_archive in
+      bookmarks) hint='find a bookmark' ;;
+      archive) hint='find a saved agent' ;;
+      *) hint='find a recoverable lane' ;;
+    esac
   fi
   [ "$view" = settings ] && hint="Settings · ${settings_group:+$settings_group · }find a setting"
   [ "$view" = integrations ] && hint='Plugins · find an integration'
@@ -2334,6 +2371,9 @@ act() { # act <ref>: what an action or a command does
       ;;
     restore) saved_open ;;
     archive) saved_open archive ;;
+    bookmarks) saved_open bookmarks ;;
+    bookmark-one) target=${L_id[arg]} bookmark_session=${L_sid[arg]}; ask "bookmark ${L_window[arg]}" '' bookmark-save ;;
+    bookmark-all) target=--all bookmark_session=''; ask 'bookmark all lanes' '' bookmark-save ;;
     search)
       found='|' searched=1
       for ((i = 0; i < ${#L_id[@]}; i++)); do tmux capture-pane -p -J -t "${L_id[i]}" -S -500 2>/dev/null | grep -qiF -- "${query:1}" && found+="${L_id[i]}|"; done
@@ -2440,6 +2480,12 @@ pv_action_poll() {
 answer() { # ⏎ in a prompt
   local v=$query ws dir pane recipients=()
   case $prompt_do in
+    bookmark-save)
+      if ! notice=$("$PITWALL" bookmark save "$v" "$target" "${server/./:}" "$bookmark_session" 2>&1); then dirty=1; return; fi
+      saved_open bookmarks
+      notice="Bookmarked as $v."
+      return
+      ;;
     label-add | label-remove)
       read -r -a recipients <<<"$target"
       if notice=$("$PITWALL" _label "${prompt_do#label-}" "$v" "${recipients[@]}" 2>&1); then marks='|'
@@ -2493,6 +2539,15 @@ confirmed() { # y in a confirmation
   local pane cmd dir
   case $prompt_do in
     restore) mode=browse; saved_restore "$target"; target=''; return ;;
+    bookmark-resume)
+      if [ -z "$bookmark_job" ]; then
+        "$PITWALL" bookmark resume "$target" '' "${server/./:}" >"$TMP/bookmark-resume" 2>&1 &
+        bookmark_job=$!
+        notice="Resuming $target…"
+      fi
+      mode=browse target='' dirty=1
+      return
+      ;;
     close) tmux kill-pane -t "$target" 2>/dev/null && feature_use close-lane; notice='lane closed' ;;
     closesel) feature_use close-lane; selected; for i in ${sel[@]+"${sel[@]}"}; do tmux kill-pane -t "${L_id[i]}" 2>/dev/null; done; marks='|' notice="${#sel[@]} lanes closed" ;;
     restartsel)
@@ -2586,6 +2641,10 @@ enter() { # ⏎: the obvious thing for what is under the cursor
       ;;
     choice) save_setting "${I_ref[cur]}" ;;
     lane) [ "$mode" = move ] || jump "${I_ref[cur]}" ;;
+    bookmark)
+      target=${I_ref[cur]}; target_label="resume $target"
+      mode=confirm prompt_do=bookmark-resume dirty=1
+      ;;
     saved)
       target=${I_ref[cur]}; upper "${I_text[cur]}"; target_label="restore $u"
       restore_record=${S_record[${I_key[cur]}]}
@@ -2646,7 +2705,7 @@ back() { # esc: one layer at a time
     help) mode=browse dirty=1 ;;
     confirm)
       case $prompt_do in
-        restore) mode=browse target='' dirty=1 ;;
+        restore | bookmark-resume) mode=browse target='' dirty=1 ;;
         *) to_browse ;;
       esac
       ;;
@@ -2718,6 +2777,12 @@ while :; do
     load_poll
     usage_poll
     saved_poll
+    if [ -n "$bookmark_job" ] && ! kill -0 "$bookmark_job" 2>/dev/null; then
+      wait "$bookmark_job" 2>/dev/null || true
+      notice=$(tail -n 1 "$TMP/bookmark-resume")
+      bookmark_job='' dirty=1
+      load_start
+    fi
     [ "$view" = usage ] && ((now >= u_next)) && usage_start
     if ((tick % RELOAD == 0)); then
       load_start

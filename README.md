@@ -137,11 +137,12 @@ In **Review**, use **View example** to explore the Pitwall Island workflow, then
 projections compare BASE..HEAD -p PROJECTION --output comparison.json
 ```
 
-With `--control` enabled, choose that file from the result's **Attach comparison** button. Each projected change links to its source diff when the file is in the lane's scope. Both views use the attached commit pair. The attachment survives a web service restart while the same result is visible. The same operation is available locally as `pitwall mobile --attach-projection comparison.json --lane TERMINAL --conversation CONVERSATION --result RESULT`, using the identifiers from the private `/api/snapshot` endpoint. Include the service's `--socket` if it uses a different tmux server.
+With `--control` enabled, choose that file from the result's **Attach comparison** button. The graph and its inline source diffs use the attached commit pair. Choose **Working tree** to inspect live edits. The attachment survives a web service restart while the same result is visible. The same operation is available locally as `pitwall mobile --attach-projection comparison.json --lane TERMINAL --conversation CONVERSATION --result RESULT`, using the identifiers from the private `/api/snapshot` endpoint. Include the service's `--socket` if it uses a different tmux server.
 
 The official workflow and graph viewer is optional. From the Pitwall repository, use Projections 0.4.0 to build and install the pinned Island export, then restart the web service:
 
 ```sh
+git fetch origin ba4042ca2c7df0f76c1bf35ad03aba33808911a7
 projections compare 550692ede42d..ba4042ca2c7d -p github-actions-jobs-checks \
   --definition-revision working-tree --html island-viewer.html
 pitwall mobile --install-projection-viewer island-viewer.html
@@ -232,6 +233,10 @@ Restore already knows how to resume grok, opencode and pi. For any other agent, 
 - **Several agents in one window.** Each pane is its own lane (`ait.1`, `ait.2`), and the window shows the most urgent one.
 - **Names that mean something.** A window running Claude Code would show up as `2.1.323`; I name it after the agent's folder instead.
 - **Your agents survive a dead tmux.** When the tmux server dies, you see `↺ 4` the next time you start it. `prefix R` opens recoverable lanes in the dashboard. Search by workspace, tab, agent or folder. Press Enter to review the selected lane, then `y` to resume it. The preview shows the saved folder, its current branch when available and when the lane was last saved. `pitwall restore` brings back all recoverable lanes from the CLI. An agent you closed on purpose stays closed. Pitwall updates the recovery records when live tabs change. The picker skips missing folders and sessions that Claude, Codex or Hermes no longer stores. Inactive records expire after 30 days by default. Change the retention or turn layout autosave off in Settings under Agents and workspaces.
+
+**Manual bookmarks.** Save a single conversation with `pitwall bookmark save feature-review @2`, or save all tracked conversations with `pitwall bookmark save before-reboot`. Saving leaves the agents running. Use `pitwall bookmark list` to see your bookmarks, `pitwall bookmark resume before-reboot --dry` to preview a restore, and `pitwall bookmark resume before-reboot` when you want to open it. Pitwall skips conversations that are already running and uses new tabs in the saved workspaces. Manual bookmarks stay on disk regardless of recovery retention. The agent still needs its saved conversation, and its original folder must exist.
+
+In the tmux dashboard, open a lane’s actions with `→` and choose **Bookmark this lane**. Search for **Bookmark all lanes** or **Browse bookmarks** from the main list. Press `Enter` on a bookmark to review the action, then `y` to resume. In Island, these actions are in the options menu. On the web, open **Bookmarks** from Agents or **Bookmark this lane** from the terminal’s **View** menu. Web bookmarks require control mode and access to the whole workspace. **Recover** and **Archive** continue to use the automatic recovery records.
 - **Workspaces.** A workspace is a tmux session. The dashboard lists them with who waits in each, and moves lanes between them, as does `pitwall move website oss`. With tmux's `renumber-windows` on, moving a window out leaves no gap in the numbers.
 - **Context on every lane.** The dashboard's preview shows the model, how full the context is and the tokens used. Your Claude and Codex usage limits sit in the status line with the time left to each reset (`claude 5h 8% ↻4h · wk 34% ↻5d`), read from [CodexBar](https://github.com/steipete/CodexBar). They turn amber at 80%.
 - **Lanes as worktrees.** `pitwall new fix-login` creates a worktree with [gwm](https://github.com/kbrdn1/gwm), opens a window there and starts your agent. `pitwall done @3` shows the diff in [lumen](https://github.com/jnsahaj/lumen) and removes the worktree if you confirm.
@@ -385,6 +390,7 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 | `pitwall features` | Local feature counts for the last 7 and 30 days and all time, including zeroes |
 | `pitwall quota [--refresh]` | Claude and Codex usage limits |
 | `pitwall saved` | The agents I can bring back |
+| `pitwall bookmark save NAME [@N]` · `list` · `resume NAME [--dry]` | Save a lane or the whole fleet and choose when to reopen it |
 | `pitwall restore [--dry\|--all\|--one <session-id>]` | Resume saved lanes. Use `--one` to resume a single recoverable session |
 | `pitwall restore --list --all` | List inactive saved sessions, including agents whose tmux slot has since been reused |
 | `pitwall forget <id>` | Drop a saved agent |

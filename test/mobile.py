@@ -94,6 +94,39 @@ check_review_projection()
 check_projection_viewer()
 
 
+def check_review_views():
+    evidence = mobile["result_evidence"]
+    row = {"folder": str(CLI.parent)}
+    comparison = {"id": "attached", "before": "old-commit", "after": "new-commit", "changes": []}
+
+    def git_output(command, env):
+        if "status" in command:
+            return "MM source.txt\0"
+        if "--name-status" in command:
+            return "M\0source.txt\0"
+        if "rev-parse" in command:
+            return row["folder"] + "\n"
+        if "--cached" in command:
+            return "-base\n+staged\n"
+        assert "diff" in command and "HEAD" not in command
+        return "-staged\n+base\n"
+
+    with patch.dict(evidence.__globals__, {
+        "scoped_result": lambda *args: row,
+        "review_git": lambda *args: (["git"], {}),
+        "read_review_projection": lambda *args: comparison,
+        "read_command": git_output,
+    }):
+        args = (None, {}, "terminal", "result", "conversation")
+        working = evidence(*args)
+        assert "projection" not in working and working["files"][0]["status"] == "MM"
+        assert evidence(*args, automatic=True)["projection"]["id"] == "attached"
+        assert evidence(*args, file="source.txt")["diff"] == "-base\n+staged\n-staged\n+base\n"
+
+
+check_review_views()
+
+
 def check_push_recovery(directory):
     Push = mobile["AttentionPush"]
     endpoint = subscription["endpoint"]
@@ -390,6 +423,17 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             data = json.loads(get(port, "/api/snapshot")[1])
             assert [lane["name"] for lane in data["lanes"]] == ["waiting"], "changing a symlink widened the running scope"
 
+        with preview(env, allowed) as port:
+            moved_scope = allowed.with_name("relocated-project")
+            allowed.rename(moved_scope)
+            allowed.symlink_to(moved_scope)
+            try:
+                status, body = get(port, "/api/snapshot")
+                assert status == 503 and "lanes" not in json.loads(body), body
+            finally:
+                allowed.unlink()
+                moved_scope.rename(allowed)
+
         tmux("link-window", "-s", "personal:waiting", "-t", "=personal-other:")
         with preview(env, allowed, workspace=None) as port:
             status, body = get(port, "/api/snapshot")
@@ -423,6 +467,11 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             read_only = json.loads(get(port, "/api/snapshot", [("Tailscale-User-Login", LOGIN)])[1])
             result = next(lane for lane in read_only["lanes"] if lane["terminal"] == target)
             assert not read_only["control"] and result["review"] == "123:0"
+            tmux("set", "-p", "-t", "personal:waiting", "@pitwall_failed", "1")
+            failure = json.loads(get(port, "/api/snapshot", [("Tailscale-User-Login", LOGIN)])[1])
+            failed = next(lane for lane in failure["lanes"] if lane["terminal"] == target)
+            assert failed["state"] == "failed" and failed["unread"] and failed["result"]["outcome"] == "failed"
+            tmux("set", "-pu", "-t", "personal:waiting", "@pitwall_failed")
             tmux("set", "-p", "-t", "personal:waiting", "@pitwall_state", "asking")
 
         with preview(env, allowed, "--tailscale-user", LOGIN, "--terminal") as port:
@@ -450,6 +499,8 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             def action(path, payload):
                 return get(port, "/api/lane/" + path, headers, "POST", json.dumps(payload).encode())
 
+            assert get(port, "/api/bookmarks", authorized)[0] == 404
+            assert action("bookmark", {"action": "save", "name": "out-of-scope"})[0] == 404
             agents = temp / "agents"
             agents.mkdir()
             marker = temp / "started-agents"
@@ -969,6 +1020,39 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert tmux("display", "-p", "-t", pane, "#{pane_current_path}") == str(cold)
             tmux("kill-session", "-t", "=cold")
         tmux("set-environment", "-g", "PATH", env["PATH"])
+
+        pane = tmux("new-window", "-dP", "-t", "personal:", "-n", "bookmark-fixture",
+                    "-c", str(allowed), "-F", "#{pane_id}", "exec sleep 300")
+        tmux("set", "-p", "-t", pane, "@pitwall_session", "bookmark-fixture")
+        tmux("set", "-p", "-t", pane, "@pitwall_state", "idle")
+        tmux("set", "-p", "-t", pane, "@pitwall_harness", "codex")
+        tmux("set", "-g", "@pitwall-resume-codex", "printf 'resumed %s\\n' '{id}'")
+        with preview(env, None, "--control", workspace=None) as port:
+            token = json.loads(get(port, "/api/control")[1])["token"]
+            headers = [("Origin", f"http://127.0.0.1:{port}"), ("X-Pitwall-Control", token),
+                       ("Content-Type", "application/json")]
+            snapshot = json.loads(get(port, "/api/snapshot")[1])
+            assert snapshot["bookmarks"]
+            lane = next(lane for lane in snapshot["lanes"] if lane["terminal"].startswith(pane + ","))
+
+            def bookmark(payload, request_headers=headers):
+                return get(port, "/api/lane/bookmark", request_headers, "POST", json.dumps(payload).encode())
+
+            save = {"action": "save", "name": "web-one", "lane": lane["terminal"], "conversation": lane["conversation"]}
+            assert bookmark(save, headers[1:])[0] == 403
+            assert bookmark(dict(save, conversation="a" * 64))[0] == 409
+            assert bookmark(dict(save, name="../outside"))[0] == 409
+            assert bookmark(save)[0] == 200
+            assert bookmark({"action": "save", "name": "web-all"})[0] == 200
+            assert json.loads(get(port, "/api/bookmarks")[1]) == ["web-all", "web-one"]
+            assert bookmark(save)[0] == 409
+            assert bookmark({"action": "resume", "name": "web-one"})[0] == 200
+            tmux("kill-pane", "-t", pane)
+            status, body = bookmark({"action": "resume", "name": "web-one"})
+            assert status == 200 and "1 of 1" in json.loads(body)["message"]
+            reopened = tmux("list-panes", "-a", "-f", "#{==:#{@pitwall_session},bookmark-fixture}", "-F", "#{pane_id}")
+            assert reopened and reopened != pane and "\n" not in reopened
+            tmux("kill-pane", "-t", reopened)
 
         tailscale = shim / "tailscale"
         tailscale.write_text('#!/bin/sh\n[ "$*" = "serve status --json" ] || exit 1\ncat "$SERVE_FIXTURE"\n')
