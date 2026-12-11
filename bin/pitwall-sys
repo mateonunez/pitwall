@@ -4,8 +4,8 @@
 # attached; exits on its own. --once prints one plain sample and exits. Each reading is a builtin or one short
 # command (~30 ms all told); nothing needs root. What the machine cannot tell is left out, never guessed.
 
-ASK=$(tmux show -gqv @pitwall-color-asking 2>/dev/null); ASK=${ASK:-#f59e0b}
-TEXT='#e5e7eb' MUTED='#9ca3af'
+ASK='#{E:@pitwall-tone-warn}' TEXT='#{E:@pitwall-tone-text}' MUTED='#{E:@pitwall-tone-muted}'
+SEP='#[fg=#{E:@pitwall-tone-sep}] · '
 OS=$(uname -s)
 NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
 rx0='' tx0='' t0=''
@@ -19,8 +19,8 @@ human() { awk -v b="$1" 'BEGIN { split("B K M G", u); i = 1; while (b >= 1024 &&
 
 sample() { # $1 plain: no tmux styles
   mode=${1:-} out='' sep='' short='' ssep=''
-  add() { out="$out$sep$1"; sep="#[fg=#4b5563] · "; }
-  keep() { short="$short$ssep$1"; ssep="#[fg=#4b5563] · "; } # the narrow variant: cpu, memory, disk
+  add() { out="$out$sep$1"; sep=$SEP; }
+  keep() { short="$short$ssep$1"; ssep=$SEP; } # the narrow variant: cpu, memory, disk
   cpu=$(ps -A -o %cpu= 2>/dev/null | awk -v n="$NCPU" '{ s += $1 } END { printf "%d", s / n }')
   [ -n "$cpu" ] && add "$(v cpu "$cpu%" "$cpu" 90)" && keep "$(v cpu "$cpu%" "$cpu" 90)"
   if [ "$OS" = Darwin ]; then

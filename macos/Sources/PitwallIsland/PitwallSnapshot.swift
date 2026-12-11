@@ -41,8 +41,24 @@ struct Lane: Decodable, Equatable, Identifiable {
     var tab: String?
     var origin: String?
     var server: String?
+    var agentSession: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, state, session, window, harness, task, monitoring, failed, favorite, urgent, folder
+        case labels, question, choices, draft, tab, origin, server
+        case agentSession = "agent_session"
+    }
 
     var project: String { origin.flatMap { $0.isEmpty ? nil : $0 } ?? session }
+    var isUnread: Bool { state == "done" }
+
+    var statusTitle: String? {
+        switch status {
+        case .monitoring where isUnread: "Unread · Monitoring"
+        case .failed where isUnread: "Failed · Unread"
+        default: status?.title
+        }
+    }
 
     var status: Status? {
         switch state {
@@ -67,7 +83,7 @@ struct Lane: Decodable, Equatable, Identifiable {
             case .failed: "Failed"
             case .working: "Working"
             case .monitoring: "Monitoring"
-            case .done: "Done"
+            case .done: "Unread"
             case .draft: "Draft"
             case .idle: "Idle"
             }
@@ -88,13 +104,21 @@ struct SavedLane: Equatable {
     let session: String
     let window: String
     let harness: String
+    let server: String
+    let record: String
+    let updatedAt: Date?
+    let inArchive: Bool
 
-    static func parse(_ output: String) -> [Self] {
+    static func parse(_ output: String, on server: String, archive: Bool = false) -> [Self] {
         output.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard fields.count == 9, !fields[1].isEmpty else { return nil }
+            let updatedAt = Int64(fields[8]).flatMap {
+                (0...253_402_300_799).contains($0) ? Date(timeIntervalSince1970: Double($0)) : nil
+            }
             return Self(sessionID: String(fields[1]), folder: String(fields[2]), session: String(fields[3]),
-                        window: String(fields[5]), harness: String(fields[0]))
+                        window: String(fields[5]), harness: String(fields[0]), server: server, record: String(line),
+                        updatedAt: updatedAt, inArchive: archive)
         }
     }
 }
@@ -137,13 +161,16 @@ enum WorkspaceItem: Equatable, Identifiable {
         switch self {
         case .lane(let lane): Self.location(lane.project, lane.window, lane.harness.capitalized)
         case .tab(let tab): Self.location(tab.session, tab.window, tab.command)
-        case .saved(let saved): Self.location(saved.session, saved.window, saved.harness.capitalized)
+        case .saved(let saved):
+            Self.location(saved.session, saved.window, [saved.harness.capitalized,
+                saved.inArchive ? saved.updatedAt?.formatted(.dateTime.month(.abbreviated).day().hour().minute().second()) : nil
+            ].compactMap { $0 }.joined(separator: " · "))
         }
     }
 
     var searchable: String {
         if case .saved(let saved) = self { return "\(context) \(saved.folder)" }
-        return [title, context, lane?.session, lane?.folder, lane?.labels, lane?.question, lane?.status?.title]
+        return [title, context, lane?.session, lane?.folder, lane?.labels, lane?.question, lane?.statusTitle]
             .compactMap { $0 }.joined(separator: " ")
     }
 
@@ -210,7 +237,7 @@ struct PitwallSnapshot: Equatable {
     }
 
     var next: Lane? {
-        let pending = distinctLanes.filter { $0.state == "asking" || $0.state == "done" }
+        let pending = distinctLanes.filter { $0.state == "asking" || $0.isUnread }
         guard let index = pending.firstIndex(where: { $0.id == currentPane }) else { return pending.first }
         guard pending.count > 1 else { return nil }
         return pending[(index + 1) % pending.count]
@@ -266,7 +293,7 @@ struct PitwallSnapshot: Equatable {
         var result = snapshot(lanes: nil, metadata: metadata, defaultLayout: layout)
         guard let server = result.server else { return result }
         do {
-            let output = try IslandCommand.run(pitwall, ["ls", "--json"], environment)
+            let output = try IslandCommand.run(pitwall, ["ls", "--json", "--agent-session"], environment)
             guard output.status == 0 else {
                 result.connectionIssue = "Pitwall lanes unavailable. Load Pitwall in this tmux server and refresh."
                 return result
@@ -312,22 +339,31 @@ struct PitwallSnapshot: Equatable {
         return pid
     }
 
-    static func savedLanes(pitwall: String, environment: [String: String]) throws(JumpError) -> [SavedLane] {
-        SavedLane.parse(try restoreCommand(["--list"], pitwall: pitwall, environment: environment))
+    static func savedLanes(on server: String, archive: Bool = false, pitwall: String,
+                           environment: [String: String]) throws(JumpError) -> [SavedLane] {
+        let arguments = ["--list", "--server", server] + (archive ? ["--all"] : [])
+        return SavedLane.parse(try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment),
+                               on: server, archive: archive)
     }
 
     static func resume(
-        _ lane: SavedLane, on server: String, pitwall: String, environment: [String: String]
+        _ lane: SavedLane, pitwall: String, environment: [String: String]
     ) throws(JumpError) {
-        _ = try restoreCommand(["--one", lane.sessionID, "--server", server], pitwall: pitwall, environment: environment)
+        let arguments = ["--one", lane.sessionID, "--server", lane.server, "--record", lane.record]
+            + (lane.inArchive ? ["--closed"] : [])
+        _ = try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment)
     }
 
-    private static func restoreCommand(
+    static func bookmark(_ arguments: [String], pitwall: String, environment: [String: String]) throws(JumpError) -> String {
+        try recoveryCommand(["bookmark"] + arguments, pitwall: pitwall, environment: environment)
+    }
+
+    private static func recoveryCommand(
         _ arguments: [String], pitwall: String, environment: [String: String]
     ) throws(JumpError) -> String {
         let output: (status: Int32, data: Data)
         do {
-            output = try IslandCommand.run(pitwall, ["restore"] + arguments, environment,
+            output = try IslandCommand.run(pitwall, arguments, environment,
                                            includeErrors: true, timeout: .seconds(25))
         } catch {
             throw JumpError(message: error.rawValue)

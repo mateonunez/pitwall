@@ -2,13 +2,15 @@
 """pitwall-quota [now]: CodexBar's usage JSON on stdin → three lines: a tmux-styled status segment, plain text, data.
 
 Each provider reads `claude 5h 7% ↻3h · wk 34% ↻5d`: each window's use and the time left to its reset. A number
-turns white at 50%, amber at 80%, red at 95%; a weekly use on course to run out before its reset is amber too.
+gets stronger emphasis at 50%, amber at 80%, red at 95%; a weekly use on course to run out before its reset is amber too.
 """
 import json
 import sys
 from datetime import datetime, timezone
 
-MUTED, TEXT, AMBER, RED, DIM = "#9ca3af", "#e5e7eb", "#f59e0b", "#fb2c36", "#6b7280"
+MUTED, TEXT, AMBER, RED, DIM = (
+    f"#{{E:@pitwall-tone-{tone}}}" for tone in ("muted", "text", "warn", "danger", "dim")
+)
 
 
 def colour(pct):
@@ -57,7 +59,8 @@ def main():
             reset = "" if left is None else f" ↻{span(left)}" if left > 0 else " ↻due"
             s_parts.append(f"#[fg={DIM}]{unit} #[fg={tint}]{pct}%#[fg={DIM}]{reset}")
             p_parts.append(f"{unit} {pct}%{reset}")
-        s_text = f"#[fg={DIM}]{name} " + f"#[fg={DIM}] · ".join(s_parts)
+        styled_name = name.replace("#", "##")
+        s_text = f"#[fg={DIM}]{styled_name} " + f"#[fg={DIM}] · ".join(s_parts)
         p_text = f"{name} " + " · ".join(p_parts)
         styled.append(s_text)
         plain.append(p_text)

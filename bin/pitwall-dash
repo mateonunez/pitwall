@@ -20,16 +20,26 @@ STATS="$(dirname "$PITWALL")/pitwall-stats"
 . "${PITWALL%/*}/../lib/pitwall-features.sh"
 E=$'\033'
 US=$'\037' # rows are read on this separator: a tab is whitespace to `read`, so empty fields would collapse
-AMBER="${E}[38;2;245;158;11m" GREEN="${E}[38;2;0;199;88m" RED="${E}[38;2;251;44;54m" BLUE="${E}[38;2;48;128;255m"
-TEXT="${E}[38;2;229;231;235m" MUTED="${E}[38;2;156;163;175m" DIM="${E}[38;2;107;114;128m" LINE="${E}[38;2;38;38;38m"
+BOLD="${E}[1m" RESET="${E}[0m" EOL="${E}[K"
+light=$(tmux display -p '#{E:@pitwall-light}' 2>/dev/null)
+if [ "$light" = 1 ]; then
+  AMBER="${E}[38;2;133;70;0m" GREEN="${E}[38;2;17;104;59m" RED="${E}[38;2;176;32;43m" BLUE="${E}[38;2;32;81;164m"
+  TEXT="${E}[38;2;32;37;45m" MUTED="${E}[38;2;75;86;101m" DIM="${E}[38;2;83;96;113m" LINE="${E}[38;2;162;171;182m"
+  SELBG="${E}[48;2;226;231;238m" CHIP="${E}[48;2;228;232;237m"
+  R="${E}[0;38;2;32;37;45;48;2;250;250;248m"
+else
+  AMBER="${E}[38;2;245;158;11m" GREEN="${E}[38;2;0;199;88m" RED="${E}[38;2;251;76;83m" BLUE="${E}[38;2;109;164;255m"
+  TEXT="${E}[38;2;229;231;235m" MUTED="${E}[38;2;176;184;197m" DIM="${E}[38;2;145;156;172m" LINE="${E}[38;2;84;92;105m"
+  SELBG="${E}[48;2;56;56;56m" CHIP="${E}[48;2;42;42;42m"
+  R="${E}[0;38;2;229;231;235;48;2;23;23;24m"
+fi
 DRAFT_BG="${E}[48;2;30;58;95m" DRAFT_FG="${E}[38;2;248;250;252m"
-SELBG="${E}[48;2;56;56;56m" CHIP="${E}[48;2;42;42;42m" BOLD="${E}[1m" R="${E}[0m" EOL="${E}[K"
 SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pitwall-dash.XXXXXX")
 NEW4=0; ((BASH_VERSINFO[0] >= 4)) && NEW4=1
 
 tick=0 cols=80 lines=24 now=0 dirty=1 load_pid='' quota_data='' sys_hist='' u_sample='' u_pid='' u_status='' u_next=0 u_day='' sig='' psig='' metrics='' metrics_for='' stats_pid='' stats_due=0 quota=''
-L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=()
+L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=()
 AUTO=off settings_group='' usage_query='' plugin_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
 K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=() K_groups=()
 _last_group=''
@@ -39,7 +49,9 @@ while IFS=$'\t' read -r _key _kind _def _group _title _help; do
 done <"${PITWALL%/*}/../lib/pitwall-settings.tsv"
 PRICE_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/pitwall/prices
 WS=() WS_bucket=() restorable=0
-S_id=() S_name=() S_dir=() S_harness=() S_at=() saved_pid='' saved_ready=0 saved_git='' saved_git_id=''
+S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=() saved_pid='' saved_ready=0 saved_git='' saved_git_id=''
+restore_record=''
+saved_archive='' saved_read_archive='' bookmark_job='' bookmark_session=''
 I_kind=() I_ref=() I_text=() I_key=() # the list: head (a section title), lane, ws, act, cmd
 cur=0 cur_sig='' auto_pick=1 top=0                # the cursor (an item, and what it points at), the first row shown
 mode=browse                           # browse · actions · move · agent · prompt · confirm · help
@@ -84,7 +96,13 @@ navigation_layout() {
 }
 navigation_layout "$("$PITWALL" settings keyboard-layout)"
 
-resize() { cols=$(tput cols) lines=$(tput lines); printf '%s[2J' "$E"; dirty=1; }
+resize_pending=0
+resize() {
+  resize_pending=0
+  cols=$(tput cols) lines=$(tput lines)
+  printf '%s%s[2J' "$R" "$E"
+  dirty=1
+}
 clock() { if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then printf -v now '%(%s)T' -1; else now=$(date +%s); fi; }
 marked() { case $marks in *"|$1|"*) return 0 ;; esac; return 1; }
 mark_count() { local m=${marks//[^|]/}; echo $((${#m} - 1)); }
@@ -108,8 +126,13 @@ selection_palette() {
   selected_bg=$SELBG selected_rail=$AMBER
   [[ $1 =~ ^#[a-fA-F0-9]{6}$ ]] || return 0
   local r=$((16#${1:1:2})) g=$((16#${1:3:2})) b=$((16#${1:5:2}))
-  printf -v selected_bg '%s[48;2;%d;%d;%dm' "$E" "$((40 + r / 6))" "$((40 + g / 6))" "$((40 + b / 6))"
-  printf -v selected_rail '%s[38;2;%d;%d;%dm' "$E" "$((120 + r / 2))" "$((120 + g / 2))" "$((120 + b / 2))"
+  if [ "$light" = 1 ]; then
+    printf -v selected_bg '%s[48;2;%d;%d;%dm' "$E" "$((224 + r / 10))" "$((224 + g / 10))" "$((224 + b / 10))"
+    printf -v selected_rail '%s[38;2;%d;%d;%dm' "$E" "$((r / 2))" "$((g / 2))" "$((b / 2))"
+  else
+    printf -v selected_bg '%s[48;2;%d;%d;%dm' "$E" "$((40 + r / 6))" "$((40 + g / 6))" "$((40 + b / 6))"
+    printf -v selected_rail '%s[38;2;%d;%d;%dm' "$E" "$((120 + r / 2))" "$((120 + g / 2))" "$((120 + b / 2))"
+  fi
 }
 
 tf() { # tf <format> <epoch> → $tfo
@@ -179,44 +202,49 @@ lane_matches() {
 # What tmux knows, written to files: lanes, workspaces and pitwall's options. The periodic reload runs it in the
 # background (about 50-250 ms of tmux, awk and sort), so typing never waits on it.
 fetch() {
-  "$PITWALL" _lanes 2>/dev/null | tr '\t' '\037' >"$TMP/lanes.new"
-  "$PITWALL" ws _names >"$TMP/ws.new" 2>/dev/null
+  local data=$1
+  "$PITWALL" _lanes 2>/dev/null | tr '\t' '\037' >"$data/lanes.new"
+  "$PITWALL" ws _names >"$data/ws.new" 2>/dev/null
   # one line each: tmux 3.4 escapes control characters in display's output, so no separator inside a line
   tmux display -p '#{@pitwall_quota_plain}' \; display -p '#{@pitwall_restorable}' \; display -p '#{@pitwall_last_move}' \
     \; display -p '#{@pitwall_quota_data}' \; display -p '#{@pitwall_sys_hist}' \
     \; display -p '#{@pitwall_automanaged}' \; display -p '#{@pitwall_dash_group}' \
-    \; display -p '#{@pitwall_draft_bg}' \; display -p '#{@pitwall_draft_fg}' >"$TMP/opts.new" 2>/dev/null
+    \; display -p '#{@pitwall_draft_bg}' \; display -p '#{@pitwall_draft_fg}' >"$data/opts.new" 2>/dev/null
   if [ "$view" = settings ]; then
-    "$PITWALL" settings _values >"$TMP/settings.new" && mv -f "$TMP/settings.new" "$TMP/settings"
+    "$PITWALL" settings _values >"$data/settings.new" && mv -f "$data/settings.new" "$data/settings"
   fi
-  mv -f "$TMP/lanes.new" "$TMP/lanes"; mv -f "$TMP/ws.new" "$TMP/ws"; mv -f "$TMP/opts.new" "$TMP/opts"
+  mv -f "$data/lanes.new" "$data/lanes"; mv -f "$data/ws.new" "$data/ws"; mv -f "$data/opts.new" "$data/opts"
 }
-load() { fetch; parse; } # at once, after an action
-load_start() { [ -z "$load_pid" ] || return; load_obsolete=0; fetch & load_pid=$!; }
+# An immediate load supersedes the earlier background read, which has its own files.
+load() { load_obsolete=1; fetch "$TMP"; parse "$TMP" "$view"; }
+load_start() { [ -z "$load_pid" ] || return; load_obsolete=0; load_view=$view; fetch "$TMP/poll" & load_pid=$!; }
 load_poll() {
   [ "$mode" != actions ] && [ -n "$load_pid" ] && ! kill -0 "$load_pid" 2>/dev/null || return
   load_pid=''
-  ((load_obsolete)) || parse
+  ((load_obsolete)) || parse "$TMP/poll" "$load_view"
 }
 
 # Lanes, split once here (never while drawing). Marks on lanes that are gone are dropped, and the dashboard says so.
 # The list is rebuilt (and redrawn) only when something on it changed.
 parse() {
-  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
+  local data=$1 fetched_view=$2
+  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
+  lanes_file=$data/lanes
   if [ "$mode" = browse ] && [[ $cur_sig == lane:* ]]; then
     cursor_id=${L_id[${cur_sig#*:}]} cur_sig=''
   fi
-  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() WS=() WS_bucket=()
-  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route; do
+  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() WS=() WS_bucket=()
+  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version; do
     [ "$id" = "$cursor_id" ] && cur_sig="lane:${#L_id[@]}"
     [ "$fav" = 1 ] || fav=0
     L_fav+=("$fav")
     L_urgent+=("$urgent") L_state+=("$state") L_session+=("$session") L_window+=("$window") L_id+=("$id") L_since+=("$since")
     L_harness+=("$harness") L_task+=("$task") L_transcript+=("$transcript") L_sid+=("$sid") L_dir+=("$dir") L_q+=("$q") L_ch+=("$ch")
     L_labels+=("$labels") L_draft+=("${draft#-}") L_activity+=("$activity") L_accent+=("$accent") L_route+=("$route")
-    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route|"
-  done <"$TMP/lanes"
-  while IFS=$'\t' read -r bucket m; do WS+=("$m") WS_bucket+=("$bucket"); done <"$TMP/ws"
+    L_version+=("${version:--}")
+    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route$version|"
+  done <"$lanes_file"
+  while IFS=$'\t' read -r bucket m; do WS+=("$m") WS_bucket+=("$bucket"); done <"$data/ws"
   rest=${marks#|}
   while [ -n "$rest" ]; do
     m=${rest%%|*} rest=${rest#*|}
@@ -230,14 +258,14 @@ parse() {
     IFS= read -r draft_bg; IFS= read -r draft_fg
     draft_colour "$draft_bg" 48 && DRAFT_BG=$draft_sgr
     draft_colour "$draft_fg" 38 && DRAFT_FG=$draft_sgr
-  } <"$TMP/opts"
-  if [ "$view" = settings ] && [ -f "$TMP/settings" ]; then
+  } <"$data/opts"
+  if [ "$view:$fetched_view" = settings:settings ] && [ -f "$data/settings" ]; then
     local ki
     for ((ki = 0; ki < ${#K_id[@]}; ki++)); do
       case ${K_kind[ki]} in file | profile) continue ;; esac
       IFS= read -r m || break
       K_live[ki]=${m//[[:cntrl:]]/}
-    done <"$TMP/settings"
+    done <"$data/settings"
     settings_ready=1
     new+="${K_live[*]}"
   fi
@@ -249,17 +277,29 @@ parse() {
 
 saved_start() {
   [ -z "$saved_pid" ] || return
-  ("$PITWALL" restore --list 2>/dev/null | tr '\t' '\037') >"$TMP/saved" &
+  saved_read_archive=$saved_archive
+  if [ "$saved_archive" = bookmarks ]; then
+    "$PITWALL" bookmark list >"$TMP/saved" 2>/dev/null &
+  else
+    set -- --list --server "${server/./:}"
+    [ "$saved_archive" != archive ] || set -- "$@" --all
+    "$PITWALL" restore "$@" >"$TMP/saved" 2>/dev/null &
+  fi
   saved_pid=$!
 }
 
 saved_poll() {
   [ -n "$saved_pid" ] && ! kill -0 "$saved_pid" 2>/dev/null || return
-  saved_pid='' saved_ready=1
-  S_id=() S_name=() S_dir=() S_harness=() S_at=()
-  local harness sid dir workspace idx window pidx server updated
-  while IFS="$US" read -r harness sid dir workspace idx window pidx server updated; do
+  saved_pid=''
+  if [ "$saved_read_archive" != "$saved_archive" ]; then saved_start; return; fi
+  saved_ready=1
+  S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=()
+  local record harness sid dir workspace idx window pidx recorded_server updated
+  while IFS= read -r record; do
+    if [ "$saved_archive" = bookmarks ]; then S_id+=("$record"); continue; fi
+    IFS=$'\t' read -r harness sid dir workspace idx window pidx recorded_server updated <<<"$record"
     S_id+=("$sid") S_dir+=("$dir") S_harness+=("$harness") S_at+=("$updated")
+    S_record+=("$record")
     if [ "$pidx" != 0 ]; then window+=".$pidx"; fi
     S_name+=("$workspace/$window")
   done <"$TMP/saved"
@@ -267,7 +307,10 @@ saved_poll() {
 }
 
 saved_open() {
-  feature_use restore-picker
+  [ "${1:-}" = bookmarks ] || feature_use restore-picker
+  saved_archive=${1:-}
+  saved_read_archive=stale
+  S_id=() S_name=() S_dir=() S_harness=() S_at=() S_record=()
   view=restore mode=browse query='' top=0 cur_sig='' notice='' saved_ready=0 saved_git_id=''
   saved_start
   build
@@ -275,7 +318,9 @@ saved_open() {
 
 saved_restore() {
   local sid=$1 out
-  if out=$("$PITWALL" restore --one "$sid" 2>&1); then notice="resume requested"
+  set -- --one "$sid" --server "${server/./:}" --record "$restore_record"
+  [ "$saved_archive" != archive ] || set -- "$@" --closed
+  if out=$("$PITWALL" restore "$@" 2>&1); then notice="resume requested"
   else notice="${out%%$'\n'*}"; notice=${notice:-'could not restore this lane'}; fi
   saved_start
   load_start
@@ -544,7 +589,7 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((L_fav[$1])); then item act "unfavorite@${L_id[$1]}" 'Remove from favorites' '*'
   else item act "favorite@${L_id[$1]}" 'Add to favorites' '*'; fi
   item act "output@$1" 'Read the whole output' space
-  if ((n)); then item act "write@$1" "Write the same message to $ag…" s; else item act "write@$1" 'Write to the agent…' s; fi
+  if ((n)); then item act "write@$1" "Write the same message to ${ag}…" s; else item act "write@$1" 'Write to the agent…' s; fi
   item act "diff@$1" "Open the worktree's diff in lumen" d
   item act "branchdiff@$1" "Open the branch's diff against its base" D
   item act "nvim@$1" 'Open the folder in nvim' o
@@ -565,6 +610,9 @@ lane_actions() { # lane_actions <lane> [selection count]: the ones you reach for
   if ((n)); then item act "interrupt@$1" "Interrupt $ag (esc)" i; else item act "interrupt@$1" 'Interrupt the agent (esc)' i; fi
   if ((n)); then item act "restart@$1" "Restart $ag on their sessions" R; else item act "restart@$1" 'Restart the agent, resuming its session' R; fi
   item act "copy@$1" 'Copy the resume command' y
+  if ((!n)) && [ -n "${L_sid[$1]}" ] && [ "${L_state[$1]}" != gone ]; then
+    item act "bookmark-one@$1" 'Bookmark this lane…' b
+  fi
   if ((n)); then item act "close@$1" "Close $ln" x; item act "unselect@$1" 'Unselect all' ''; else item act "close@$1" 'Close the lane' x; fi
 }
 
@@ -778,7 +826,7 @@ usage_start() {
   if [ "$u_day" != "$tfo" ]; then u_day=$tfo u_sample=''; fi
   [ -n "$u_sample" ] || preview="$TMP/usage.preview"
   if [ -n "$u_sample" ]; then u_status='Last seen · refreshing…'; else u_status='Reading usage…'; fi
-  "${STATS%/*}/pitwall-usage" "$TMP/lanes" "$server" "$preview" >"$TMP/usage.new" 2>/dev/null &
+  "${STATS%/*}/pitwall-usage" "$lanes_file" "$server" "$preview" >"$TMP/usage.new" 2>/dev/null &
   u_pid=$! dirty=1
 }
 
@@ -846,7 +894,7 @@ usage_sessions() { # the sessions table: one aligned row per lane (the search fi
     sumraw=$((sumraw + ${U_raw[i]:-0}))
     [ -n "${U_cost[i]-}" ] && sumc=$(awk -v a="$sumc" -v b="${U_cost[i]}" 'BEGIN { printf "%.2f", a + b }')
   done
-  [ -n "$order" ] || { info "  ${DIM}No session matches «$query».${R}" 40; return; }
+  [ -n "$order" ] || { info "  ${DIM}No session matches «${query}».${R}" 40; return; }
   for i in $(printf '%s' "$order" | sort -t$'\t' -k1,1nr | cut -f2); do item lane "$i"; done
   local th; th=$(awk -v n="$sumraw" 'BEGIN { if (n >= 1e9) printf "%.1fB", n / 1e9; else if (n >= 1e6) printf "%.1fM", n / 1e6; else if (n >= 1e3) printf "%.0fk", n / 1e3; else print n }')
   dur "$sumw"; local tw=$du; dur "$suma"
@@ -893,7 +941,7 @@ lane_item() { # a lane, and what its agent is on (not a shell's user@host title)
 
 pv_build() { # pv_build <view>: its rows under their heads (a head the search empties goes), or its commands
   local v=$1 j h=-1 n t first=1 cnt=() rc=()
-  if ((!PV_got[v])); then upper "${PV_name[v]}"; section "READING $u…"; item cmd "pvretry@$v" 'Try again' r; return; fi
+  if ((!PV_got[v])); then upper "${PV_name[v]}"; section "READING ${u}…"; item cmd "pvretry@$v" 'Try again' r; return; fi
   for ((j = 0; j < ${#P_v[@]}; j++)); do # what the search keeps, counted under each head
     [ "${P_v[j]}" = "$v" ] || continue
     case ${P_kind[j]} in
@@ -924,7 +972,7 @@ pv_build() { # pv_build <view>: its rows under their heads (a head the search em
   done
   if ((!${#I_kind[@]})); then
     section 'NOTHING HERE'
-    if [ -n "$query" ]; then t="Nothing matches «$query»"; else t="${PV_name[v]} has nothing to show"; fi
+    if [ -n "$query" ]; then t="Nothing matches «${query}»"; else t="${PV_name[v]} has nothing to show"; fi
     item info '' "  ${MUTED}${t}${R}" $((2 + ${#t}))
   fi
 }
@@ -999,12 +1047,23 @@ build() {
   case $mode in
     browse)
       if [ "$view" = restore ]; then
-        section 'RECOVERABLE LANES'
+        case $saved_archive in
+          bookmarks) section 'BOOKMARKS' ;;
+          archive) section 'SAVED AGENTS' ;;
+          *) section 'RECOVERABLE LANES' ;;
+        esac
         for ((i = 0; i < ${#S_id[@]}; i++)); do
-          matches "${S_name[i]} ${S_harness[i]} ${S_dir[i]} ${S_id[i]}" && item saved "${S_id[i]}" "${S_name[i]}" "$i"
+          if [ "$saved_archive" = bookmarks ]; then
+            matches "${S_id[i]}" && item bookmark "${S_id[i]}" "${S_id[i]}"
+          else matches "${S_name[i]} ${S_harness[i]} ${S_dir[i]} ${S_id[i]}" && item saved "${S_id[i]}" "${S_name[i]}" "$i"; fi
         done
         if ((${#I_kind[@]} == 1)); then
-          if ((!saved_ready)); then t='Reading saved lanes…'
+          if [ "$saved_archive" = bookmarks ]; then
+            if ((!saved_ready)); then t='Reading bookmarks…'
+            elif [ -n "$query" ]; then t='No bookmark matches'; else t='No bookmarks yet'; fi
+          elif ((!saved_ready)); then t='Reading saved lanes…'
+          elif [ "$saved_archive" = archive ]; then
+            if [ -n "$query" ]; then t='No saved agent matches'; else t='No saved agents'; fi
           elif [ -n "$query" ]; then t='No recoverable lane matches'
           else t='No recoverable lanes'; fi
           info "  ${DIM}$t${R}" "$((2 + ${#t}))"
@@ -1058,6 +1117,8 @@ build() {
         fi
         if ((restorable)); then section 'TO RESTORE'; item cmd restore "Find a recoverable lane ($restorable)" s; fi
         section 'COMMANDS'
+        item cmd bookmarks 'Browse bookmarks' ''
+        item cmd bookmark-all 'Bookmark all lanes…' ''
         item cmd settings 'Open Settings' ''
         item cmd integrations 'Open Plugins' ''
         item cmd newws 'New workspace…' c
@@ -1103,7 +1164,10 @@ build() {
         # shellcheck disable=SC2086 # one word per moved tab
         [ -n "$last_move" ] && matches 'undo last move back' && words $last_move && item cmd undo "Undo the last move ($nw tab$( ((nw > 1)) && echo s) back)" u
         matches 'restore saved recoverable lanes back tmux' && item cmd restore 'Find a recoverable lane' s
-        item cmd newws "New workspace «$query»" c
+        matches 'archive history saved agent session closed older reopen' && item cmd archive 'Find a saved agent' ''
+        matches 'browse resume manual bookmarks' && item cmd bookmarks 'Browse bookmarks' ''
+        matches 'bookmark save all lanes session' && item cmd bookmark-all 'Bookmark all lanes…' ''
+        item cmd newws "New workspace «${query}»" c
         matches 'keys help every' && item cmd help 'Every key' '?'
       fi
       ;;
@@ -1133,7 +1197,7 @@ build() {
     move)
       section "MOVE ${target_label} TO"
       for w in ${WS[@]+"${WS[@]}"}; do { [ -z "$query" ] || matches "$w"; } && item ws "$w"; done
-      [ -n "$query" ] && case "$US${WS[*]-}$US" in *[[:space:]$US]"$query"[[:space:]$US]*) ;; *) item cmd "movenew" "New workspace «$query»" '⏎' ;; esac
+      [ -n "$query" ] && case "$US${WS[*]-}$US" in *[[:space:]$US]"$query"[[:space:]$US]*) ;; *) item cmd "movenew" "New workspace «${query}»" '⏎' ;; esac
       ;;
     agent)
       section "NEW LANE IN ${target_label}"
@@ -1343,11 +1407,16 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       else t=${L_task[ref]:0:$((w - 8))}; line="      ${DIM}${t}${R}"; plain=$((6 + ${#t})); fi
       ;;
     pipe) line="  ${DIM}│${R}"; plain=3 ;;
+    bookmark)
+      t=${I_text[$1]:0:$((w - 5))}; hl "$t"
+      line="  ${AMBER}◇${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
+      ;;
     saved)
       local saved=${I_key[$1]}
       t=${I_text[$1]:0:$((w - 16))}
       hl "$t"; line="  ${AMBER}↺${R} ${TEXT}${hlo}${R}"; plain=$((4 + ${#t}))
       meta=${S_harness[saved]}
+      if [ "$saved_archive" = archive ]; then age "${S_at[saved]}"; meta+=" · ${a:-—}"; fi
       ;;
     info) line=${I_text[$1]}; plain=${I_key[$1]:-0} ;;
     prow)
@@ -1615,6 +1684,10 @@ side() { # side <width> → R_lines (array of drawn lines)
     elif [ "$k" = prow ] || [ "$k" = cmd ]; then R_lines+=('' "${DIM}SELECTED${R}"); fi
   fi
   case $k in
+    bookmark)
+      R_lines+=("${BOLD}${ref}${R}")
+      say 'Opens saved conversations that are not already running.'
+      ;;
     saved)
       i=${I_key[cur]}
       upper "${S_name[i]}"; R_lines+=("${BOLD}${u}${R}")
@@ -1623,6 +1696,7 @@ side() { # side <width> → R_lines (array of drawn lines)
       kv 'agent' "${S_harness[i]}"
       if [ "$saved_git_id" = "$ref" ] && [ -n "$saved_git" ]; then kv 'current branch' "$saved_git"; fi
       age "${S_at[i]}"; kv 'last saved' "${a:-—}"
+      [ "$saved_archive" != archive ] || kv 'session ID' "${S_id[i]}"
       [ "$mode" = browse ] && R_lines+=('' "${DIM}⏎ Review restore${R}")
       ;;
     lane)
@@ -1731,6 +1805,7 @@ side() { # side <width> → R_lines (array of drawn lines)
         label-add | label-remove) say "Labels follow the agent session across moves and restores." ;;
         read) say "Clears the unread mark on this lane." ;;
         restore) say "Browse recoverable lanes and resume the one you choose." ;;
+        archive) say "Find an older agent and resume it in a new tab." ;;
         search) say "Searches the last 500 lines of every lane." ;;
         help) say "Dashboard keys and the meaning of each state." ;;
         agent:*) say "Opens a tab running ${ref#agent:}" ;;
@@ -1765,6 +1840,7 @@ draw_help() {
       fill $((13 - ${#label})) ' '
       out+="  ${colour}${glyph}${R}  ${TEXT}${label}${R}${fl}${MUTED}${meaning}${R}"$'\n'
     done
+    ((resize_pending)) && return
     printf '%s' "$out"
     dirty=0
     return
@@ -1801,6 +1877,7 @@ draw_help() {
     out+="  ${AMBER}${k}${R}${fl} ${meaning}"$'\n'
   done
   ((help_last == 0)) || out+="${E}[${lines};1H  ${DIM}Page Up / Down for more keys${R}"
+  ((resize_pending)) && return
   printf '%s' "$out"
   dirty=0
 }
@@ -1827,8 +1904,11 @@ footer() {
       local prev_view='shift-tab:previous'
       neighbor_view 1
       if [ "$view" = restore ]; then
-        if [ "${I_kind[cur]-}" = saved ]; then chips '⏎:review restore' "$nav_hint" "esc:$esc_does"
-        else chips "esc:$esc_does"; fi
+        case ${I_kind[cur]-} in
+          saved) chips '⏎:review restore' "$nav_hint" "esc:$esc_does" ;;
+          bookmark) chips '⏎:review resume' "$nav_hint" "esc:$esc_does" ;;
+          *) chips "esc:$esc_does" ;;
+        esac
       elif [ "$view" = settings ] || [ "$view" = integrations ]; then
         case ${I_kind[cur]-} in
           setting) chips '⏎:edit' '↑ ↓:move' "esc:$esc_does" "tab:$nvl" "$prev_view" ;;
@@ -1926,7 +2006,13 @@ draw() {
   box=$DIM label='❯' hint='lanes · workspaces'
   [ -n "$plugin_name" ] && hint="$plugin_name · ${PV_hint[${view#p}]:-filter items}"
   [ "$view" = usage ] && hint="Usage · ${u_status:-find sessions: lane, workspace, agent, model}"
-  [ "$view" = restore ] && hint='find a recoverable lane'
+  if [ "$view" = restore ]; then
+    case $saved_archive in
+      bookmarks) hint='find a bookmark' ;;
+      archive) hint='find a saved agent' ;;
+      *) hint='find a recoverable lane' ;;
+    esac
+  fi
   [ "$view" = settings ] && hint="Settings · ${settings_group:+$settings_group · }find a setting"
   [ "$view" = integrations ] && hint='Plugins · find an integration'
   case $mode in
@@ -2021,6 +2107,7 @@ draw() {
   for ((i = 0; i < ${#F_lines[@]}; i++)); do
     out+="${E}[$((footer_top + i + 1));1H${F_lines[i]}${EOL}"
   done
+  ((resize_pending)) && return
   printf '%s[?2026h%s%s[?2026l' "$E" "$out" "$E"
   dirty=0
 }
@@ -2088,7 +2175,7 @@ ask() { # ask <label> <initial> <what ⏎ does>
 
 run_inline() { # run a full-screen program here (lumen, less, lazygit), then come back
   stop_key_reader
-  printf '%s[?25h%s[?7h%s[2J%s[H' "$E" "$E" "$E" "$E"
+  printf '%s%s[?25h%s[?7h%s[2J%s[H' "$RESET" "$E" "$E" "$E" "$E"
   [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null
   "$@"
   start_key_reader
@@ -2098,11 +2185,13 @@ run_inline() { # run a full-screen program here (lumen, less, lazygit), then com
 
 dir_of() { if [ -n "${L_dir[$1]-}" ]; then printf '%s' "${L_dir[$1]}"; else tmux display -p -t "${L_id[$1]}" '#{pane_current_path}' 2>/dev/null; fi; }
 
-lane_if_current() { # check the rendered state and its timestamp in the same tmux queue as the action
-  local since=${L_since[$1]} pane=${L_id[$1]} state=${L_state[$1]}
-  case $since in *[!0-9]*) return 1 ;; esac
-  [ "$(tmux if-shell -F -t "$pane" "#{&&:#{==:#{E:@pitwall-state-fmt},$state},#{==:#{@pitwall_since},$since}}" \
-    "$2; display-message -p yes" 2>/dev/null)" = yes ]
+lane_if_current() {
+  local since=${L_since[$1]} pane=${L_id[$1]} state=${L_state[$1]} version=${L_version[$1]} option guard applied
+  case $since:$version in *[!0-9:.-]*) return 1 ;; esac
+  case $state in asking) option=@pitwall_request ;; done) option=@pitwall_review_generation ;; *) return 1 ;; esac
+  guard="#{&&:#{==:#{E:@pitwall-state-fmt},$state},#{&&:#{==:#{@pitwall_since},$since},#{==:#{?#{$option},#{$option},-},$version}}}"
+  applied=$(tmux if-shell -F -t "$pane" "$guard" "$2; display-message -p yes" 2>/dev/null) || return 1
+  [ "$applied" = yes ]
 }
 
 answer_lane() { # answer_lane <lane> <1|2|3>: only to a lane that asks, never typed into one that works
@@ -2185,6 +2274,7 @@ act() { # act <ref>: what an action or a command does
       local fav=1
       [ "$code" = unfavorite ] && fav=0
       if tmux set -p -t "$arg" @pitwall_favorite "$fav" 2>/dev/null; then
+        "$PITWALL" _lane-changed >/dev/null 2>&1 &
         feature_use favorite
         L_fav[i]=$fav
         if ((fav)); then notice="added ${L_window[i]} to favorites"; else notice="removed ${L_window[i]} from favorites"; fi
@@ -2267,7 +2357,8 @@ act() { # act <ref>: what an action or a command does
       [ "${L_state[arg]}" = done ] || return
       if lane_if_current "$arg" "set -p -t ${L_id[arg]} @pitwall_state idle; set -p -t ${L_id[arg]} @pitwall_reviewed 1"; then
         feature_use mark-read; notice="${L_window[arg]} marked as read"
-        [ "$AUTO" != on ] || "$PITWALL" _route >/dev/null 2>&1 &
+        if [ "$AUTO" = on ]; then "$PITWALL" _lane-changed --all >/dev/null 2>&1 &
+        else "$PITWALL" _lane-changed >/dev/null 2>&1 & fi
       else notice='the lane changed · review its current state'; fi
       load_obsolete=1
       if [ "$mode" = actions ]; then to_browse; fi
@@ -2279,6 +2370,10 @@ act() { # act <ref>: what an action or a command does
       notice='moved back'; to_browse; load
       ;;
     restore) saved_open ;;
+    archive) saved_open archive ;;
+    bookmarks) saved_open bookmarks ;;
+    bookmark-one) target=${L_id[arg]} bookmark_session=${L_sid[arg]}; ask "bookmark ${L_window[arg]}" '' bookmark-save ;;
+    bookmark-all) target=--all bookmark_session=''; ask 'bookmark all lanes' '' bookmark-save ;;
     search)
       found='|' searched=1
       for ((i = 0; i < ${#L_id[@]}; i++)); do tmux capture-pane -p -J -t "${L_id[i]}" -S -500 2>/dev/null | grep -qiF -- "${query:1}" && found+="${L_id[i]}|"; done
@@ -2385,6 +2480,12 @@ pv_action_poll() {
 answer() { # ⏎ in a prompt
   local v=$query ws dir pane recipients=()
   case $prompt_do in
+    bookmark-save)
+      if ! notice=$("$PITWALL" bookmark save "$v" "$target" "${server/./:}" "$bookmark_session" 2>&1); then dirty=1; return; fi
+      saved_open bookmarks
+      notice="Bookmarked as $v."
+      return
+      ;;
     label-add | label-remove)
       read -r -a recipients <<<"$target"
       if notice=$("$PITWALL" _label "${prompt_do#label-}" "$v" "${recipients[@]}" 2>&1); then marks='|'
@@ -2438,6 +2539,15 @@ confirmed() { # y in a confirmation
   local pane cmd dir
   case $prompt_do in
     restore) mode=browse; saved_restore "$target"; target=''; return ;;
+    bookmark-resume)
+      if [ -z "$bookmark_job" ]; then
+        "$PITWALL" bookmark resume "$target" '' "${server/./:}" >"$TMP/bookmark-resume" 2>&1 &
+        bookmark_job=$!
+        notice="Resuming $target…"
+      fi
+      mode=browse target='' dirty=1
+      return
+      ;;
     close) tmux kill-pane -t "$target" 2>/dev/null && feature_use close-lane; notice='lane closed' ;;
     closesel) feature_use close-lane; selected; for i in ${sel[@]+"${sel[@]}"}; do tmux kill-pane -t "${L_id[i]}" 2>/dev/null; done; marks='|' notice="${#sel[@]} lanes closed" ;;
     restartsel)
@@ -2531,8 +2641,13 @@ enter() { # ⏎: the obvious thing for what is under the cursor
       ;;
     choice) save_setting "${I_ref[cur]}" ;;
     lane) [ "$mode" = move ] || jump "${I_ref[cur]}" ;;
+    bookmark)
+      target=${I_ref[cur]}; target_label="resume $target"
+      mode=confirm prompt_do=bookmark-resume dirty=1
+      ;;
     saved)
       target=${I_ref[cur]}; upper "${I_text[cur]}"; target_label="restore $u"
+      restore_record=${S_record[${I_key[cur]}]}
       mode=confirm prompt_do=restore dirty=1
       ;;
     ws) if [ "$mode" = move ]; then do_move "${I_ref[cur]}"; else act "wsgo@${I_ref[cur]}"; fi ;;
@@ -2590,7 +2705,7 @@ back() { # esc: one layer at a time
     help) mode=browse dirty=1 ;;
     confirm)
       case $prompt_do in
-        restore) mode=browse target='' dirty=1 ;;
+        restore | bookmark-resume) mode=browse target='' dirty=1 ;;
         *) to_browse ;;
       esac
       ;;
@@ -2603,9 +2718,9 @@ back() { # esc: one layer at a time
 # The terminal stays out of line mode for the whole run: between reads, a cooked tty would apply a backspace typed
 # while the screen draws to the keys still queued, and drop both. It also hands every ctrl key to the dashboard.
 TTY_WAS=$(stty -g 2>/dev/null)
-trap 'stop_key_reader; pv_remember >/dev/null 2>&1; printf "%s[?25h%s[?7h" "$E" "$E"; [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null; rm -rf "$TMP"' EXIT
+trap 'stop_key_reader; pv_remember >/dev/null 2>&1; printf "%s%s[?25h%s[?7h" "$RESET" "$E" "$E"; [ -n "$TTY_WAS" ] && stty "$TTY_WAS" 2>/dev/null; rm -rf "$TMP"' EXIT
 trap 'exit 0' HUP TERM
-trap 'resize' WINCH
+trap 'resize_pending=1' WINCH # Read the new size between frames.
 # On a tty, Bash's read -n maps Return to LF and cannot tell it apart from Control-J.
 start_key_reader() {
   stty -icanon -echo -isig -iexten -ixon -icrnl -inlcr 2>/dev/null
@@ -2618,7 +2733,7 @@ stop_key_reader() {
   wait "$key_reader" 2>/dev/null
   key_reader=''
 }
-mkfifo "$TMP/keys" && exec 7<>"$TMP/keys" || exit 1
+mkdir "$TMP/poll" && mkfifo "$TMP/keys" && exec 7<>"$TMP/keys" || exit 1
 start_key_reader
 printf '%s[?25l%s[?7l' "$E" "$E" # hide the cursor; clip long lines instead of wrapping them
 
@@ -2647,7 +2762,9 @@ peek
 stats_start
 for ((x = 0; x < ${#PV_name[@]}; x++)); do pv_start "$x"; done
 while :; do
+  ((resize_pending)) && resize
   if ((dirty)); then { ((NEW4)) && read -t 0 -u 7; } || draw; else spin; fi
+  ((resize_pending)) && continue
   k=''
   if [ -n "$pending" ]; then k=${pending:0:1} pending=${pending:1} # keys typed right after esc, never lost
   elif ! IFS= read -rn1 -d '' -u 7 -t "$FRAME" k && [ -z "$k" ]; then # Bash can return a partial read on timeout
@@ -2660,6 +2777,12 @@ while :; do
     load_poll
     usage_poll
     saved_poll
+    if [ -n "$bookmark_job" ] && ! kill -0 "$bookmark_job" 2>/dev/null; then
+      wait "$bookmark_job" 2>/dev/null || true
+      notice=$(tail -n 1 "$TMP/bookmark-resume")
+      bookmark_job='' dirty=1
+      load_start
+    fi
     [ "$view" = usage ] && ((now >= u_next)) && usage_start
     if ((tick % RELOAD == 0)); then
       load_start

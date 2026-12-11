@@ -6,7 +6,9 @@ set -eu
 DIR=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)
 HOOK="$DIR/bin/pitwall-hook"
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/pitwall
+bookmark='' bookmark_server=''
 TAB=$(printf '\t')
+LANE_HARNESS='#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}'
 . "$DIR/lib/pitwall-features.sh"
 . "$DIR/lib/pitwall-settings.sh"
 . "$DIR/lib/pitwall-preview.sh"
@@ -28,8 +30,14 @@ pitwall: see and steer coding agents from tmux
   pitwall stats [@N]        model, context and tokens per lane, from the agents' transcripts
   pitwall features         local feature counts for the last 7 and 30 days and all time
   pitwall island [--check | --restart | --stop]  open or manage the optional macOS workspace
+  pitwall mobile [--workspace NAME] [--root DIR]  serve agents from this tmux server on localhost
+                [--exact-root DIR] [--terminal | --control]   filter by directory or open the live terminal
+                [--check [--json]]  check the selected server and configuration without starting it
   pitwall quota [--refresh] Claude and Codex usage limits, from CodexBar
   pitwall saved             the lanes pitwall can bring back after tmux dies
+  pitwall bookmark save NAME [@N | %N]  save a named lane or, with no lane, the whole fleet
+  pitwall bookmark list    list manual bookmarks
+  pitwall bookmark resume NAME [--dry]  reopen saved conversations
   pitwall restore [--dry | --one <session-id>]  reopen recoverable lanes
   pitwall forget <id>       drop a saved lane (a session id or its first characters)
   pitwall new <name> [--agent claude|codex]   a worktree (gwm), a window there and an agent in it
@@ -43,6 +51,7 @@ pitwall: see and steer coding agents from tmux
   pitwall plan [add|drop|start <recipe>]       list or manage planned workspace recipes
   pitwall install [--write] show (or add) the hook lines for Claude Code and Codex
   pitwall doctor            what is missing; exits 1 when something is
+  pitwall agents [--json]   supported agent commands available on this terminal host
   pitwall demo [stop]       a throwaway tmux server with fake lanes, to look at pitwall
   pitwall keys              every key, in tmux and in the dashboard
   pitwall --version         the installed version
@@ -52,20 +61,28 @@ EOF
 # One row per lane (a pane running an agent), tab-separated, ordered by what needs you:
 # rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite managed labels draft activity accent deferred-route. JSON also uses the tmux window id and project origin.
 lanes() (
-  workspace=${1:-} roots=${2:-} extra=''
-  [ "${3:-}" != --json ] || extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}"
+  workspace=${1:-} roots=${2:-} exact_roots=${4:-} extra='' unique_panes=0
+  case ${3:-} in
+    --json) extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}$TAB#{pane_pid}$TAB#{@pitwall_request}$TAB$REVIEW_REVISION$TAB$RESULT_REVISION$TAB$RESULT_OUTCOME$TAB$RESULT_REVIEWED" ;;
+    --dashboard)
+      unique_panes=1
+      extra="$TAB#{?#{==:#{E:@pitwall-state-fmt},asking},#{?#{@pitwall_request},#{@pitwall_request},-},#{?#{@pitwall_review_generation},#{@pitwall_review_generation},-}}" ;;
+  esac
   if [ -n "$workspace" ]; then set -- -s -t "=$workspace"; else set -- -a; fi
   fmt=$(tmux show -gqv @pitwall-state-fmt)
   [ -n "$fmt" ] || { echo "pitwall: not loaded in this tmux server (run pitwall.tmux)" >&2; exit 1; }
-  activity="#{?#{==:#{@pitwall_automanaged},on},#{?$ACTIVITY_MONITOR,Monitoring ,}#{?$ACTIVITY_FAILED,Failed,},}"
-  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_command},codex},codex,#{?#{m/r:^(claude|[0-9.]+)$,#{pane_current_command}},claude,}}}	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}$TAB$activity$TAB#{E:@pitwall-workspace-accent}$TAB$ROUTE_DEFERRED$extra") || exit 1
+  activity="#{?$ACTIVITY_MONITOR,Monitoring ,}#{?$ACTIVITY_FAILED,Failed,}"
+  rows=$(tmux list-panes "$@" -F "#{E:@pitwall-state-fmt}	#{session_name}	#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}	#{pane_id}	#{@pitwall_since}	$LANE_HARNESS	#{pane_title}	#{@pitwall_transcript}	#{@pitwall_session}	#{?#{@pitwall_urgent},urgent,-}	#{pane_current_path}	#{@pitwall_question}	#{@pitwall_choices}	#{?#{==:#{@pitwall_favorite},1},1,0}	#{?#{@pitwall_managed_origin},1,0}	#{?#{==:#{@pitwall_automanaged},on},1,0}	#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}$TAB$activity$TAB#{E:@pitwall-workspace-accent}$TAB$ROUTE_DEFERRED$extra") || exit 1
   printf '%s\n' "$rows" |
-    PITWALL_LIST_WORKSPACE="$workspace" PITWALL_LIST_ROOTS="$roots" PITWALL_LABELS="$STATE/labels" awk -F '\t' '
+    PITWALL_LIST_WORKSPACE="$workspace" PITWALL_LIST_ROOTS="$roots" PITWALL_LIST_EXACT_ROOTS="$exact_roots" PITWALL_LABELS="$STATE/labels" \
+      awk -F '\t' -v unique_panes="$unique_panes" '
       BEGIN { OFS = "\t"; split("asking done working idle gone", o, " "); for (i in o) rank[o[i]] = i
         workspace = ENVIRON["PITWALL_LIST_WORKSPACE"]
-        n = split(ENVIRON["PITWALL_LIST_ROOTS"], roots, "\n") }
+        n = split(ENVIRON["PITWALL_LIST_ROOTS"], roots, "\n")
+        e = split(ENVIRON["PITWALL_LIST_EXACT_ROOTS"], exact_roots, "\n") }
       function allowed(path, i, root) {
-        if (!n) return 1
+        if (!n && !e) return 1
+        for (i = 1; i <= e; i++) if (exact_roots[i] == path) return 1
         for (i = 1; i <= n; i++) {
           root = roots[i]
           if (root == path || index(path, root == "/" ? "/" : root "/") == 1) return 1
@@ -73,6 +90,7 @@ lanes() (
         return 0
       }
       $1 != "" && (workspace == "" || $2 == workspace) && allowed($11) {
+        if (unique_panes && seen[$4]++) next
         t = $7; sub(/^\[ [^]]* \] Action Required \| /, "", t)  # Codex waiting for you (it blinks "[ ! ]" / "[ . ]")
         if (t ~ /^[^A-Za-z0-9]+ /) sub(/^[^ ]+ /, "", t)           # spinner or ✳ in front of the task
         sub(/ \| [^|]*$/, "", t); $7 = t                         # Codex appends " | <dir>"
@@ -97,29 +115,39 @@ resolve() {
 }
 
 cmd_ls() {
-  json='' workspace='' roots=''
+  json='' workspace='' roots='' exact_roots='' agent_session=0
   while [ "$#" -gt 0 ]; do
     case $1 in
       --json) json=--json ;;
+      --agent-session) agent_session=1 ;;
       --workspace) shift; workspace=${1:?usage: pitwall ls --workspace NAME} ;;
-      --root)
+      --root | --exact-root)
+        option=$1
         shift
-        case ${1:-} in /*) ;; *) echo 'pitwall: --root requires an absolute directory' >&2; return 1 ;; esac
+        case ${1:-} in /*) ;; *) echo "pitwall: $option requires an absolute directory" >&2; return 1 ;; esac
         root=$(cd -P -- "$1" && pwd -P) || return 1
+        if [ "${PITWALL_LS_PINNED_ROOTS:-0}" = 1 ] && [ "$root" != "$1" ]; then
+          echo "pitwall: a configured scope directory has moved" >&2
+          return 1
+        fi
         case $root in *[[:cntrl:]]*) echo 'pitwall: directory contains a control character' >&2; return 1 ;; esac
-        roots=${roots:+$roots"
-"}$root
+        case $option in
+          --root) roots=${roots:+$roots"
+"}$root ;;
+          --exact-root) exact_roots=${exact_roots:+$exact_roots"
+"}$root ;;
+        esac
         ;;
-      *) echo 'usage: pitwall ls [--json] [--workspace NAME] [--root DIR ...]' >&2; return 1 ;;
+      *) echo 'usage: pitwall ls [--json] [--workspace NAME] [--root DIR ...] [--exact-root DIR ...]' >&2; return 1 ;;
     esac
     shift
   done
   if [ -n "$workspace" ]; then
     tmux has-session -t "=$workspace" 2>/dev/null || { echo 'pitwall: workspace unavailable' >&2; return 1; }
-  elif [ -n "$roots" ]; then echo 'pitwall: --root requires --workspace' >&2; return 1; fi
-  rows=$(lanes "$workspace" "$roots" "$json") || return
+  fi
+  rows=$(lanes "$workspace" "$roots" "$json" "$exact_roots") || return
   now=$(date +%s)
-  if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi | awk -F '\t' -v now="$now" -v json="$json" -v scoped="${workspace:+1}" '
+  if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi | awk -F '\t' -v now="$now" -v json="$json" -v agent_session="$agent_session" -v scoped="${workspace:+1}${roots:+1}${exact_roots:+1}" '
     function age(s) { if (s == "") return "—"; d = now - s; return d < 60 ? d "s" : d < 3600 ? int(d / 60) "m" : int(d / 3600) "h" }
     BEGIN { for (i = 1; i < 32; i++) control[sprintf("%c", i)] = sprintf("\\u%04x", i) }
     function q(s,    c,n,out) {
@@ -138,7 +166,7 @@ cmd_ls() {
       ref = scoped ? $5 : "@" NR
       activity = $19; sub(/ $/, "", activity)
       if (json == "--json")
-        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24)
+        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s,\"pane_pid\":%s,\"request\":%s,\"review\":%s,\"result\":%s,\"result_outcome\":%s,\"result_reviewed_at\":%s%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24), q($25), ($2 == "asking" && $26 != "" ? q($26) : "null"), ($2 == "done" ? q($27) : "null"), ($28 != "" ? q($28) : "null"), ($28 != "" ? q($29) : "null"), ($30 ~ /^[0-9]+$/ ? $30 : "null"), (agent_session ? ",\"agent_session\":" q($10) : "")
       else
         printf "%-3s %-22s %-8s %4s  %-7s %s%s\n", ref, $3 "/" $4, $2, age($6), $7, (activity == "" ? "" : "[" activity "] "), ($2 == "asking" && $13 != "" ? $13 "  " $14 : t)
     }
@@ -221,8 +249,10 @@ cmd_go() {
 cmd_answer() {
   pane=$(resolve "${1:?usage: pitwall answer @N <1|2|3>}"); key=${2:?usage: pitwall answer @N <1|2|3>}
   case $key in [0-9] | y | n | Y | N) ;; *) echo "pitwall answer: one of the numbered answers (1, 2, 3…), or y / n" >&2; exit 1 ;; esac
-  [ "$(tmux display -p -t "$pane" '#{@pitwall_state}')" = asking ] || { echo "pitwall answer: $1 is not asking" >&2; exit 1; }
-  tmux send-keys -t "$pane" "$key"
+  case ${pane#%} in '' | *[!0-9]*) exit 1 ;; esac
+  answered=$(tmux if-shell -F -t "$pane" '#{&&:#{==:#{@pitwall_state},asking},#{==:#{pane_dead},0}}' \
+    "send-keys -l -t '$pane' '$key'; display-message -p yes" 2>/dev/null) || answered=''
+  [ "$answered" = yes ] || { echo "pitwall answer: $1 is not asking" >&2; exit 1; }
   feature_use answer
   echo "answered $key to $1"
 }
@@ -238,10 +268,13 @@ cmd_send() {
 
 # Visiting a window: its panes that finished while you were away become idle (the tmux hook calls this).
 cmd_seen() {
-  tmux list-panes -t "${1:?usage: pitwall seen <window>}" -F '#{pane_id} #{@pitwall_state}' | (
+  tmux list-panes -t "${1:?usage: pitwall seen <window>}" -f "$REVIEW_UNREAD" -F "#{pane_id} $REVIEW_RESULT" | (
     changed=0
-    while read -r pane state; do
-      if [ "$state" = done ]; then tmux set -p -t "$pane" @pitwall_state idle; changed=1; fi
+    while read -r pane result; do
+      case $pane:$result in *[!%A-Za-z0-9:_.-]*) continue ;; esac
+      applied=$(tmux if-shell -F -t "$pane" "#{&&:$REVIEW_UNREAD,#{==:$REVIEW_RESULT,$result}}" \
+        "set -p -t '$pane' @pitwall_state idle; set -p -t '$pane' @pitwall_reviewed 1; display-message -p yes" 2>/dev/null) || continue
+      [ "$applied" != yes ] || changed=1
     done
     if [ "$changed" = 1 ]; then notify_island; fi
   )
@@ -446,7 +479,7 @@ cycle_workspace() {
 PLUGINS=${XDG_DATA_HOME:-$HOME/.local/share}/pitwall/plugins
 PINDEX=$STATE/plugins.tsv
 LANE_EVENTS='lane.state lane.urgent' # what plugins can listen to
-BUILTINS='ls peek go answer send seen next dash board stats features settings plan quota saved restore forget new done ws up move install doctor demo keys plugin plugins version help'
+BUILTINS='ls peek go answer send seen next dash board stats features settings plan quota saved bookmark restore forget new done ws up move install doctor demo keys plugin plugins version help island mobile agents'
 
 manifest() { # manifest <dir> → key <tab> value, plugin.toml's top level (tables, if any, are not read)
   awk '
@@ -680,8 +713,8 @@ cmd_plugin() {
   esac
 }
 
-# _escalate <pane> <since>: the hook's ten-minute check. Still asking since then: red in tmux, lane.urgent for plugins.
-# _question <pane> <since>: what a lane that asks is asking, read once from its screen (never the transcript), kept on
+# _escalate <pane> <since> [request]: the hook's ten-minute check. Still asking: red in tmux, lane.urgent for plugins.
+# _question <pane> <since> [request]: what a lane asks, read once from its screen (never the transcript), kept on
 # the pane as @pitwall_question and @pitwall_choices until it moves on. "Do you want to proceed?" under a command
 # becomes "Allow <command>?"; the numbered answers become "1 Yes · 2 No". Prints both, tab-separated.
 question_of() { # question_of: the screen on stdin → question <tab> choices
@@ -714,13 +747,26 @@ question_of() { # question_of: the screen on stdin → question <tab> choices
       printf "%s\t%s\n", q, ch
     }'
 }
+request_guard() {
+  case $1 in %*) case ${1#%} in '' | *[!0-9]*) return 1 ;; esac ;; *) return 1 ;; esac
+  case $2 in '' | *[!0-9]*) return 1 ;; esac
+  case ${3:-} in *[!0-9.]*) return 1 ;; esac
+  guard="#{&&:#{==:#{@pitwall_state},asking},#{==:#{@pitwall_since},$2}}"
+  if [ -n "${3:-}" ]; then guard="#{&&:$guard,#{==:#{@pitwall_request},$3}}"; fi
+}
+
 cmd__question() {
-  pane=$1 since=$2
-  [ "$(tmux display -p -t "$pane" '#{@pitwall_state} #{@pitwall_since}' 2>/dev/null)" = "asking $since" ] || return 0
-  out=$(tmux capture-pane -p -J -t "$pane" -S -60 2>/dev/null | question_of)
+  pane=$1 since=$2 request=${3:-}
+  request_guard "$pane" "$since" "$request" || return 0
+  out=$(tmux if-shell -F -t "$pane" "$guard" "capture-pane -p -J -t '$pane' -S -60" 2>/dev/null | question_of)
   [ -n "$out" ] || return 0
   q=${out%%"$TAB"*} ch=${out#*"$TAB"}
-  tmux set -p -t "$pane" @pitwall_question "$q" \; set -p -t "$pane" @pitwall_choices "$ch" 2>/dev/null
+  q_arg=$(printf '%s' "$q" | sed "s/'/'\\\\''/g")
+  ch_arg=$(printf '%s' "$ch" | sed "s/'/'\\\\''/g")
+  recorded=$(tmux if-shell -F -t "$pane" "$guard" \
+    "set -p -t '$pane' @pitwall_question '$q_arg'; set -p -t '$pane' @pitwall_choices '$ch_arg'; display-message -p yes" 2>/dev/null) || return 0
+  [ "$recorded" = yes ] || return 0
+  notify_island
   [ "$(tmux show -gqv @pitwall-toast)" = off ] && return 0
   win=$(tmux display -p -t "$pane" '#{window_id}') name=$(tmux display -p -t "$pane" '#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}')
   viewers=$(tmux list-clients -f "#{==:#{window_id},$win}" -F '#{client_name}' 2>/dev/null)
@@ -732,10 +778,12 @@ cmd__question() {
 
 cmd__escalate() {
   pane=$1 since=$2
-  [ "$(tmux display -p -t "$pane" '#{@pitwall_state} #{@pitwall_since}' 2>/dev/null)" = "asking $since" ] || return 0
-  name=$(tmux display -p -t "$pane" '#{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}')
+  request_guard "$@" || return 0
+  applied=$(tmux if-shell -F -t "$pane" "$guard" \
+    "set -p -t '$pane' @pitwall_urgent 1; display-message -p -t '$pane' 'urgent #{window_name}#{?#{>:#{window_panes},1},.#{pane_index},}'" 2>/dev/null) || return 0
+  case $applied in 'urgent '*) name=${applied#urgent } ;; *) return 0 ;; esac
+  notify_island
   mins=$((($(date +%s) - since) / 60))
-  tmux set -p -t "$pane" @pitwall_urgent 1
   for c in $(tmux list-clients -F '#{client_name}'); do tmux refresh-client -S -t "$c" \; display-message -c "$c" "◆ $name has waited ${mins}m"; done
   cmd__emit lane.urgent "$pane" "$mins"
   return 0
@@ -743,7 +791,10 @@ cmd__escalate() {
 
 # --- save and restore --------------------------------------------------------------------------------------
 
-restore_active() { tmux list-panes -a -f '#{?pane_dead,0,1}' -F '#{@pitwall_session}' 2>/dev/null || true; }
+restore_active() {
+  tmux list-panes -a -f '#{?pane_dead,0,#{||:#{@pitwall_resume_pending},#{!=:#{E:@pitwall-state-fmt},gone}}}' \
+    -F '#{@pitwall_session}' 2>/dev/null || true
+}
 restore_retention() {
   days=$(tmux show -gqv @pitwall-restore-retention-days 2>/dev/null || true)
   case $days in '' | *[!0-9]*) days=30 ;; esac
@@ -751,7 +802,9 @@ restore_retention() {
   printf '%s' "$days"
 }
 restore_data() {
-  PITWALL_RESTORE_ACTIVE="$(restore_active)" python3 -I "$DIR/lib/pitwall_restore.py" "$1" "$STATE/lanes" "$(restore_retention)" "$2"
+  restore_directory=$STATE/lanes retention_days=$(restore_retention)
+  if [ -n "$bookmark" ]; then restore_directory=$bookmark; retention_days=0; fi
+  PITWALL_RESTORE_ACTIVE="$(restore_active)" python3 -I "$DIR/lib/pitwall_restore.py" "$1" "$restore_directory" "$retention_days" "$2"
 }
 
 # Saved lanes, newest record per pane, as: harness sid cwd session window-index window pane server updated.
@@ -832,25 +885,44 @@ restore_plan() (
   mode=$1 wanted=${2:-}
   server=$(server_pid)
   running=$(restore_active)
-  records | PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" '
+  # The archive selects a session, independent of how many sessions used the same tmux slot.
+  if [ -n "${bookmark:-}" ]; then restore_data list status
+  elif [ "$mode" = --archive ]; then restore_data list available
+  else records; fi |
+    PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" -v bookmark="${bookmark:-}" '
     BEGIN { n = split(ENVIRON["PITWALL_RESTORE_ACTIVE"], list, "\n"); for (i = 1; i <= n; i++) active[list[i]] = 1 }
     NF >= 9 && $2 ~ /^[A-Za-z0-9:_.-]+$/ && !active[$2] &&
-      ($8 != server || mode == "--all") && (wanted == "" || ("id:" $2) == ("id:" wanted))'
+      ($8 != server || mode == "--all" || mode == "--archive" || bookmark != "") && (wanted == "" || ("id:" $2) == ("id:" wanted))'
 )
 
 cmd_restore() (
-  mode=${1:-} wanted='' observed=''
-  if [ "$mode" = --one ]; then
-    wanted=${2:-}
-    case $#:${3:-} in
-      2:) ;;
-      4:--server) observed=$4 ;;
-      *) echo "usage: pitwall restore --one <session-id> [--server PID:START]" >&2; return 1 ;;
+  mode=${1:-} wanted='' observed=${bookmark_server:-} expected_record='' plan_mode=${1:-}
+  case $mode in
+    --one)
+      wanted=${2:-}
+      [ -n "$wanted" ] || { echo "pitwall restore: a session ID is required" >&2; return 1; }
+      shift 2 ;;
+    --list) shift ;;
+    *) set -- ;;
+  esac
+  while [ "$#" -gt 0 ]; do
+    case $mode:$1 in
+      --one:--server | --list:--server)
+        observed=${2:-}
+        [ -n "$observed" ] || { echo "pitwall restore: a tmux server ID is required" >&2; return 1; }
+        shift ;;
+      --one:--record)
+        expected_record=${2:-}
+        [ -n "$expected_record" ] || return 1
+        shift ;;
+      --list:--all | --one:--closed) plan_mode=--archive ;;
+      *) echo "pitwall restore: unknown option $1" >&2; return 1 ;;
     esac
-    [ -n "$wanted" ] || { echo "pitwall restore: a session ID is required" >&2; return 1; }
-    if [ "$#" -eq 4 ] && [ -z "$observed" ]; then
-      echo "pitwall restore: a tmux server ID is required" >&2; return 1
-    fi
+    shift
+  done
+  if [ "$mode:$plan_mode" = --one:--archive ] && { [ -z "$expected_record" ] || [ -z "$observed" ]; }; then
+    echo "pitwall restore: reopening a closed lane requires the selected record and tmux server ID" >&2
+    return 1
   fi
   case $mode in
     --count | --list | --dry) ;;
@@ -861,7 +933,19 @@ cmd_restore() (
       { echo 'The tmux server changed or is unavailable. Refresh before resuming.' >&2; return 1; }
   }
   same_server || return 1
-  plan=$(restore_plan "$mode" "$wanted")
+  plan=$(restore_plan "$plan_mode" "$wanted")
+  same_server || return 1
+  bookmark_warning=''
+  if [ -n "$bookmark" ]; then
+    unavailable=$(printf '%s\n' "$plan" | awk -F '\t' '$10 == "unavailable" { n++ } END { print n+0 }')
+    [ "$unavailable" = 0 ] || bookmark_warning=" Unavailable bookmarked lanes: $unavailable."
+    plan=$(printf '%s\n' "$plan" | awk -F '\t' -v OFS="$TAB" '$10 == "available" { NF = 9; print }')
+  fi
+  # A client confirms the record it displayed. Check it under the restore lock before opening a pane.
+  if [ -n "$expected_record" ] && [ "$plan" != "$expected_record" ]; then
+    echo "pitwall: saved lane changed or is already running" >&2
+    return 1
+  fi
   if [ "$mode" = --list ]; then [ -z "$plan" ] || printf '%s\n' "$plan"; return 0; fi
   count=$(printf '%s\n' "$plan" | awk 'NF' | wc -l | tr -d ' ')
   if [ "$mode" = --count ]; then echo "$count"; return; fi
@@ -875,7 +959,7 @@ cmd_restore() (
       echo "pitwall: this lane is no longer recoverable"; return 1
     fi
     [ "$mode" = --dry ] || feature_use restore-empty
-    echo "pitwall: nothing to restore"; return
+    printf 'pitwall: nothing to restore%s\n' "$bookmark_warning"; return
   fi
 
   used='' restored=0
@@ -891,14 +975,18 @@ cmd_restore() (
     fi
     [ "$mode" = --dry ] && continue
     same_server || return 1
+    folder=$(printf '%s' "$cwd" | sed 's/#/##/g') # tmux expands formats in start directories
     if ! tmux has-session -t "=$sname" 2>/dev/null; then
-      pane=$(tmux new-session -d -P -F '#{pane_id}' -s "$sname" -n "$wname" -c "$cwd")
+      pane=$(tmux new-session -d -P -F '#{pane_id}' -s "$sname" -n "$wname" -c "$folder")
       [ -n "$pane" ] || continue
-      [ "$(tmux display -p -t "$pane" '#{window_index}')" = "$widx" ] || tmux move-window -s "$pane" -t "=$sname:$widx" 2>/dev/null || true
+      [ "$plan_mode" = --archive ] || [ "$(tmux display -p -t "$pane" '#{window_index}')" = "$widx" ] ||
+        tmux move-window -s "$pane" -t "=$sname:$widx" 2>/dev/null || true
+    elif [ "$plan_mode" = --archive ] || [ -n "${bookmark:-}" ]; then
+      pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:" -n "$wname" -c "$folder")
     elif ! tmux list-windows -t "=$sname" -F '#{window_index}' | grep -qx "$widx"; then
-      pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:$widx" -n "$wname" -c "$cwd")
+      pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:$widx" -n "$wname" -c "$folder")
     elif [ "$mode" = --one ] && [ "$(tmux display -p -t "=$sname:$widx" '#{window_name}')" != "$wname" ]; then
-      pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:" -n "$wname" -c "$cwd")
+      pane=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:" -n "$wname" -c "$folder")
     else
       shell_candidate='#{pane_id} #{?#{@pitwall_resume_pending},reserved,#{pane_current_command}}'
       first=$(tmux display -p -t "=$sname:$widx.0" "$shell_candidate" 2>/dev/null ||
@@ -906,13 +994,13 @@ cmd_restore() (
       case " $used " in *" $sname:$widx "*) first='' ;; esac
       if [ "$mode" != --one ] && [ -n "$first" ] && is_shell "${first#* }"; then pane=${first%% *}
       else
-        pane=$(tmux split-window -d -P -F '#{pane_id}' -t "=$sname:$widx" -c "$cwd")
+        pane=$(tmux split-window -d -P -F '#{pane_id}' -t "=$sname:$widx" -c "$folder")
         [ "$mode" = --one ] || tmux select-layout -t "=$sname:$widx" tiled >/dev/null
       fi
     fi
     [ -n "$pane" ] || continue
     used="$used $sname:$widx"
-    set -- set -p -t "$pane" @pitwall_session "$sid"
+    set -- set -pu -t "$pane" @pitwall_resumed_session \; set -p -t "$pane" @pitwall_session "$sid"
     case $harness in
       claude | codex | hermes)
         # Reserve the ID for hook routing while keeping the original recovery record retryable.
@@ -924,6 +1012,7 @@ cmd_restore() (
     restored=$((restored + 1))
     # Harnesses without a SessionStart hook keep the existing dispatch-only behavior.
     case $harness in claude | codex | hermes) continue ;; esac
+    [ -z "${bookmark:-}" ] || continue
     f="$STATE/lanes/$sid"
     if [ -f "$f" ]; then
       awk -F '\t' -v OFS='\t' -v s="$(server_pid)" -v at="$(date +%s)" '{ $8 = s; $9 = at; print }' "$f" >"$f.tmp.$$" &&
@@ -932,15 +1021,72 @@ cmd_restore() (
   done <<EOF
 $plan
 EOF
-  [ "$mode" = --dry ] && return 0
+  if [ "$mode" = --dry ]; then
+    [ -z "$bookmark_warning" ] || printf '%s\n' "${bookmark_warning# }"
+    return 0
+  fi
   if [ "$restored" -gt 0 ]; then
     feature_use restore
     PITWALL_FEATURE_COUNT=$restored feature_use restore-lane
   else
     feature_use restore-failed
   fi
-  restore_badge
+  bookmark='' restore_badge
+  if [ -n "${bookmark:-}" ]; then
+    printf 'Resume requested for %s of %s recoverable lanes.%s\n' "$restored" "$count" "$bookmark_warning"
+    [ "$restored" -eq "$count" ]; return
+  fi
   if [ "$mode" = --one ]; then [ "$restored" -eq 1 ]; else echo "attach with: tmux attach"; fi
+)
+
+cmd_bookmark() (
+  action=${1:-list} name=${2:-} target=${3:-} bookmark_server=${4:-} expected_session=${5:-}
+  root=$STATE/bookmarks
+  if [ "$action" = list ] && [ "$#" -le 1 ]; then
+    for path in "$root"/*; do
+      name=${path##*/}
+      case $name in [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) continue ;; esac
+      [ "${#name}" -le 64 ] && [ -d "$path" ] && [ ! -L "$path" ] && printf '%s\n' "$name"
+    done
+    return 0
+  fi
+  case $name in
+    '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) echo 'pitwall: use a name like before-reboot' >&2; return 1 ;;
+  esac
+  [ "${#name}" -le 64 ] || { echo 'pitwall: bookmark names are limited to 64 characters' >&2; return 1; }
+  check_server() {
+    [ -z "$bookmark_server" ] || [ "$(tmux display -p '#{pid}:#{start_time}')" = "$bookmark_server" ] ||
+      { echo 'pitwall: the tmux server changed' >&2; return 1; }
+  }
+  case $action in
+    save)
+      [ "$#" -le 5 ] || return 1
+      check_server || return 1
+      case $target in @*) target=$(resolve "$target") || return 1 ;; --all) target='' ;; esac
+      case $target in '' | %*) ;; *) echo 'pitwall: select a lane with @N or %N' >&2; return 1 ;; esac
+      case ${target#%} in *[!0-9]*) return 1 ;; esac
+      filter="#{&&:#{?pane_dead,0,1},#{&&:#{?@pitwall_resume_pending,0,1},#{&&:$LANE_HARNESS,#{&&:#{@pitwall_session},#{!=:#{E:@pitwall-state-fmt},gone}}}}}"
+      [ -z "$target" ] || filter="#{&&:$filter,#{==:#{pane_id},$target}}"
+      if [ -n "$expected_session" ]; then
+        case $expected_session in *[!A-Za-z0-9:_.-]*) return 1 ;; esac
+        filter="#{&&:$filter,#{==:#{@pitwall_session},$expected_session}}"
+      fi
+      now=$(date +%s)
+      rows=$(tmux list-panes -a -f "$filter" -F "$(restore_format "$now")") || return 1
+      check_server || return 1
+      printf '%s\n' "$rows" | python3 -I "$DIR/lib/pitwall_restore.py" bookmark "$STATE" "$name"
+      ;;
+    resume)
+      [ "$#" -le 4 ] && { [ -z "$target" ] || [ "$target" = --dry ]; } || return 1
+      bookmark=$root/$name
+      [ -d "$bookmark" ] && [ ! -L "$bookmark" ] || { echo 'pitwall: bookmark not found' >&2; return 1; }
+      if [ -z "$target$bookmark_server${TMUX:-}" ] && ! tmux display -p '#{pid}' >/dev/null 2>&1; then
+        tmux new-session -d -s terminal || return 1
+      fi
+      cmd_restore "$target"
+      ;;
+    *) echo 'usage: pitwall bookmark save NAME [@N | %N] | list | resume NAME [--dry]' >&2; return 1 ;;
+  esac
 )
 
 restore_badge() {
@@ -962,6 +1108,10 @@ cmd_restore_timeout() (
   restore_badge
 )
 
+restore_format() {
+  printf '%s' "$LANE_HARNESS$TAB#{@pitwall_session}$TAB#{pane_current_path}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{window_name}$TAB#{pane_index}$TAB#{pid}$TAB$1$TAB#{?#{@pitwall_transcript},#{@pitwall_transcript},-}"
+}
+
 cmd_restore_checkpoint() (
   tmux wait-for -L pitwall-restore-checkpoint || return 0
   trap 'tmux wait-for -U pitwall-restore-checkpoint 2>/dev/null || true' EXIT
@@ -970,9 +1120,15 @@ cmd_restore_checkpoint() (
   if [ "${1:-}" = --daily ] || [ -z "$(tmux show -gqv @pitwall_restore_daily)" ]; then
     tmux set -g @pitwall_restore_daily 1 \; run-shell -b -d 86400 "'$DIR/bin/pitwall' _restore-checkpoint --daily"
   fi
+  # Restore can temporarily occupy the short name while its tabs are routed.
+  fallback='#{&&:#{==:#{@pitwall_automanaged},on},#{&&:#{@pitwall_managed_bucket},#{m/r:^pitwall-#{@pitwall_managed_bucket}(-[0-9]+)?$,#{session_name}}}}'
+  tmux list-sessions -f "$fallback" -F '#{session_id} #{@pitwall_managed_bucket}' |
+    while read -r sid bucket; do
+      tmux rename-session -t "$sid" "$bucket" 2>/dev/null || true
+    done
   now=$(date +%s)
-  rows="#{@pitwall_harness}$TAB#{@pitwall_session}$TAB#{pane_current_path}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{window_name}$TAB#{pane_index}$TAB#{pid}$TAB$now$TAB#{?#{@pitwall_transcript},#{@pitwall_transcript},-}"
-  eligible="#{&&:$ROUTE_AGENT,#{&&:#{?#{@pitwall_resume_pending},0,1},#{&&:#{@pitwall_harness},#{&&:#{@pitwall_session},#{?pane_dead,0,#{!=:#{E:@pitwall-state-fmt},gone}}}}}}"
+  rows=$(restore_format "$now")
+  eligible="#{&&:$LIVE_AGENT,#{&&:#{?#{@pitwall_resume_pending},0,1},#{&&:#{@pitwall_harness},#{&&:#{@pitwall_session},#{?pane_dead,0,#{!=:#{E:@pitwall-state-fmt},gone}}}}}}"
   counts=$(tmux list-panes -a -f "$eligible" -F "$rows" | restore_data checkpoint "$(tmux show -gqv @pitwall-restore-autosave)") || return 0
   read -r saved pruned <<EOF
 $counts
@@ -1325,6 +1481,17 @@ up_list() { # up_list [--plain]: the recipes it knows, and how much of each is u
   done
 }
 
+up_projects() {
+  for file in "$UPDIR"/*.toml "$UPDIR"/*.link; do
+    [ -f "$file" ] || continue
+    case $file in *.link) recipe=$(cat "$file"); [ -f "$recipe" ] || continue ;; *) recipe=$file ;; esac
+    up_parse "$recipe" | awk -F '\t' -v recipe="$recipe" '
+      $1 == "T" && first == "" && $3 != "" { first=$3 }
+      $1 == "W" { printf "%s\t%s\t%s\t%s\n", recipe, $2, $3, ($4 != "" ? $4 : first) }
+    '
+  done
+}
+
 # A recipe saved with --save is kept current: tabs opened, closed or renamed, and agents starting new sessions, write
 # it again (in the background, from tmux's hooks and pitwall's). Edit it by hand and it is yours: never written again.
 sum_of() { (shasum -a 256 "$1" 2>/dev/null || sha256sum "$1") | cut -c1-64; }
@@ -1439,7 +1606,7 @@ cmd_doctor() {
   [ -f "${HERMES_HOME:-$HOME/.hermes}/config.yaml" ] &&
     check "Hermes hooks, tool calls included" 'grep -q "pitwall-hook PostToolUse hermes" "${HERMES_HOME:-$HOME/.hermes}/config.yaml" && grep -q "^  post_tool_call:" "${HERMES_HOME:-$HOME/.hermes}/config.yaml"' "pitwall install --write"
   [ -d "$HOME/.claude/skills" ] && check "the pitwall skill for agents" '[ -e "$HOME/.claude/skills/pitwall/SKILL.md" ]' "pitwall install --write"
-  check "python3 (only for install)" 'command -v python3 >/dev/null'
+  check "python3 (install and mobile)" 'command -v python3 >/dev/null'
   for d in "$PLUGINS"/*; do
     [ -e "$d" ] || continue
     check "plugin $(basename "$d")" 'plugin_read "$d" 2>/dev/null && grep -q "^$p_name	" "$PINDEX" 2>/dev/null' "$(plugin_read "$d" 2>&1 >/dev/null | sed 's/^pitwall: //' | grep . || echo 'pitwall plugin _index')"
@@ -1515,7 +1682,7 @@ case ${1:-} in
   seen) shift; cmd_seen "$@" ;;
   next) shift; cmd_next "${1:-}" ;;
   dash | board) exec "$DIR/bin/pitwall-dash" ;;
-  _lanes) lanes ;;
+  _lanes) lanes '' '' --dashboard ;;
   stats) shift; [ "${2:-}" = --plain ] || feature_use lane-stats; cmd_stats "$@" ;;
   features) shift; feature_report "$@" ;;
   settings) shift; cmd_settings "$@" ;;
@@ -1523,10 +1690,15 @@ case ${1:-} in
   _route) shift; cmd_route "$@" ;;
   _review) review_start "${2:-}" "${3:-}" ;;
   _review-ack) shift; review_ack "$@" ;;
+  _lane-changed | _review-changed)
+    notify_island
+    tmux refresh-client -S 2>/dev/null || true
+    case ${2:-} in --all) cmd_route ;; @*) cmd_route "$2" ;; esac ;;
   _cycle) shift; cycle_workspace "$@" ;;
   _label) shift; cmd_label "$@" ;;
   quota) shift; cmd_quota "${1:-}" ;;
   saved) cmd_saved ;;
+  bookmark) shift; cmd_bookmark "$@" ;;
   restore) shift; cmd_restore "$@" ;;
   _restore-checkpoint) shift; cmd_restore_checkpoint "$@" ;;
   _restore-timeout) shift; cmd_restore_timeout "$@" ;;
@@ -1540,6 +1712,9 @@ case ${1:-} in
       *) exit 1 ;;
     esac ;;
   island) shift; exec "$DIR/macos/run.sh" "$@" ;;
+  mobile) shift; exec python3 -I "$DIR/lib/pitwall_mobile.py" "$@" ;;
+  agents) shift; exec python3 -I "$DIR/lib/pitwall_launch.py" "$@" ;;
+  _project-roots) up_projects ;;
   forget) shift; cmd_forget "${1:-}" ;;
   new) shift; cmd_new "$@" ;;
   done) shift; cmd_done "$@" ;;

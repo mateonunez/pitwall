@@ -101,6 +101,35 @@ def write_record(path, row):
             os.unlink(temp)
 
 
+def save_bookmark(state, name):
+    prior = {row[1]: row for _, row, _ in records(state / "lanes")}
+    selected = {}
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        row = fields(line)
+        if row is None:
+            raise ValueError("a lane has invalid recovery metadata")
+        previous = prior.get(row[1], [])
+        if row[-1] == "-" and len(previous) == 10:
+            row[-1] = previous[9]
+        selected.setdefault(row[1], row)
+    if not selected:
+        raise ValueError("no live conversations to bookmark")
+    root = state / "bookmarks"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = root / name
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("that bookmark already exists")
+    with tempfile.TemporaryDirectory(prefix=".bookmark-", dir=root) as staging:
+        snapshot = Path(staging) / "snapshot"
+        snapshot.mkdir(mode=0o700)
+        for sid, row in selected.items():
+            write_record(snapshot / sid, row)
+        snapshot.rename(destination)
+    print(f"Bookmarked {len(selected)} lane(s) as {name}.")
+
+
 def checkpoint(directory, active, days, now, autosave):
     prior = {row[1]: (path, row, info) for path, row, info in records(directory)}
     saved = pruned = 0
@@ -130,6 +159,12 @@ def checkpoint(directory, active, days, now, autosave):
 
 
 def main():
+    if sys.argv[1] == "bookmark":
+        try:
+            save_bookmark(Path(sys.argv[2]), sys.argv[3])
+        except (OSError, ValueError) as error:
+            sys.exit(f"pitwall: {error}")
+        return
     operation, path, days, mode = sys.argv[1:]
     directory = Path(path)
     active = set(os.environ.get("PITWALL_RESTORE_ACTIVE", "").splitlines())

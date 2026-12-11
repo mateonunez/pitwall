@@ -69,7 +69,7 @@ EOF
 resolve() {
   c=$CWD p=''
   if [ -n "$sid" ]; then
-    p=$(tmux list-panes -a -f "#{==:#{@pitwall_session},$sid}" -F '#{pane_id}' 2>/dev/null |
+    p=$(tmux list-panes -a -f "#{&&:#{==:#{@pitwall_session},$sid},#{?pane_dead,0,#{||:#{@pitwall_resume_pending},#{!=:#{@pitwall_state},gone}}}}" -F '#{pane_id}' 2>/dev/null |
       awk '!seen[$0]++ { p=$0; n++ } END { if (n == 1) print p; else if (n > 1) print "ambiguous" }')
     [ "$p" = ambiguous ] && return
     if [ -z "$p" ] && [ "$harness" = hermes ]; then
@@ -207,7 +207,9 @@ resolved_pane=''
 if pane_info; then
   if [ "$harness" = codex ] && [ -n "$sid" ]; then
     hinted=${info#*"$TAB"}
-    [ "${hinted%%"$TAB"*}" = "$sid" ] || { TMUX_PANE=$(resolve) && pane_info || exit 0; }
+    if [ "${hinted%%"$TAB"*}" != "$sid" ] || [ "${info%%"$TAB"*}" = gone ]; then
+      TMUX_PANE=$(resolve) && pane_info || exit 0
+    fi
   fi
 else
   TMUX_PANE=$(resolve) && pane_info || exit 0
@@ -280,8 +282,13 @@ case $resume_pending in
     [ -n "$sid" ] || exit 0
     case $resume_pending:$stored in *[!A-Za-z0-9:_.-]*) exit 0 ;; esac
     resume_guard="#{&&:#{==:#{@pitwall_resume_pending},$resume_pending},#{==:#{@pitwall_session},$stored}}"
+    if [ "$sid" = "$stored" ]; then
+      resume_marker="set -p -t '$TMUX_PANE' @pitwall_resumed_session '$sid'"
+    else
+      resume_marker="set -pu -t '$TMUX_PANE' @pitwall_resumed_session"
+    fi
     resume_applied=$(tmux if-shell -F -t "$TMUX_PANE" "$resume_guard" \
-      "set -pu -t '$TMUX_PANE' @pitwall_resume_pending; display-message -p yes" 2>/dev/null)
+      "$resume_marker; set -pu -t '$TMUX_PANE' @pitwall_resume_pending; display-message -p yes" 2>/dev/null)
     if [ "$resume_applied" = yes ]; then
       if [ "$sid" = "$stored" ]; then resume_result=restore-confirmed; else resume_result=restore-unconfirmed; fi
     fi ;;
@@ -349,7 +356,7 @@ forget() { rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/lanes/$sid" 2>/d
 monitor_exit=''
 if [ -n "$fresh" ]; then
   [ "$old_monitors" = 0 ] || monitor_exit=session
-  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_key ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_until ';' set -pu -t "$TMUX_PANE" @pitwall_shell_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_tasks ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
+  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -pu -t "$TMUX_PANE" @pitwall_resumed_session ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_key ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_until ';' set -pu -t "$TMUX_PANE" @pitwall_shell_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_tasks ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
   stored_turn=$next_turn
   old_monitors=0 old_watch_key=- old_watch_until=0 old_watch_shell=0 old_watch_tasks=- old_failed=0 old_delegated=0
   record
@@ -383,7 +390,9 @@ if [ "$event" = SessionEnd ] && [ -z "${PITWALL_GONE_CHECKED:-}" ]; then
 fi
 [ "$event" != SessionEnd ] || { monitors=0 watch_key=- watch_shell=0 watch_tasks=- failed=0 delegated=0; }
 viewers=$(tmux list-clients -F "#{?#{==:#{window_id},$win},#{client_name},}" 2>/dev/null)
+completed=''
 if [ "$state" = stop ]; then
+  case $current in working | asking) completed=1 ;; esac
   # Finished while you look at it: idle. Finished while you are elsewhere: done, the unread mark.
   if [ -n "$viewers" ] && [ "$automanaged" != on ]; then state=idle; else state=done; fi
 fi
@@ -441,19 +450,28 @@ if [ -n "$watch_key" ]; then
   fi
   [ "$watch_key:$watch_until:$watch_shell:$watch_tasks" = "$old_watch_key:$old_watch_until:$old_watch_shell:$old_watch_tasks" ] || watch_updated=1
 fi
-review_generation=''
-if [ "$state:$automanaged" = done:on ] && [ "$current" != done ]; then
+review_generation='' result_outcome=done
+if { [ "$state" = done ] || [ -n "$completed" ]; } && [ "$current" != "$state" ]; then
   review_generation='#{e|+|:#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0},1}'
+  [ "${failed:-$old_failed}" != 1 ] || result_outcome=failed
 fi
 [ "${monitors:-$old_monitors}" = "$old_monitors" ] || monitor_changed=1
 [ "${failed:-$old_failed}" = "$old_failed" ] || failure_changed=1
 [ "${delegated:-$old_delegated}" = "$old_delegated" ] || delegated_changed=1
 if [ -n "$guard" ]; then
-  [ -z "$review_generation" ] || activity="set -pF -t $TMUX_PANE @pitwall_review_generation '$review_generation'; "
+  [ -z "$review_generation" ] || activity="set -pF -t $TMUX_PANE @pitwall_review_generation '$review_generation'; set -p -t $TMUX_PANE @pitwall_result_since $now; set -pF -t $TMUX_PANE @pitwall_result_session '#{@pitwall_session}'; set -p -t $TMUX_PANE @pitwall_result_outcome $result_outcome; set -pu -t $TMUX_PANE @pitwall_result_reviewed; "
   [ -z "$monitor_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitors $monitors; "
   [ -z "$watch_updated" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitor_key $watch_key; set -p -t $TMUX_PANE @pitwall_monitor_until $watch_until; set -p -t $TMUX_PANE @pitwall_shell_monitors $watch_shell; set -p -t $TMUX_PANE @pitwall_monitor_tasks $watch_tasks; "
   [ -z "$failure_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_failed $failed; "
   [ -z "$delegated_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_delegated $delegated; "
+fi
+
+request=''
+request_update=''
+if [ "$state" = asking ] && [ "$current" != asking ]; then
+  # Requests can replace one another within the clock second used by @pitwall_since.
+  request=$now.$$
+  request_update="set -p -t $TMUX_PANE @pitwall_request $request; "
 fi
 
 if [ "$current" = "$state" ]; then
@@ -466,7 +484,7 @@ if [ "$current" = "$state" ]; then
   set --
 elif [ -n "$guard" ]; then
   applied=$(tmux if-shell -F -t "$TMUX_PANE" "$guard" \
-    "${activity}set -p -t $TMUX_PANE @pitwall_state $state; set -p -t $TMUX_PANE @pitwall_since $now; set -p -t $TMUX_PANE @pitwall_turn '$next_turn'; set -p -t $TMUX_PANE @pitwall_harness $harness; set -pu -t $TMUX_PANE @pitwall_urgent; set -pu -t $TMUX_PANE @pitwall_question; set -pu -t $TMUX_PANE @pitwall_choices; set -pu -t $TMUX_PANE @pitwall_reviewed; display-message -p yes" 2>/dev/null)
+    "${activity}${request_update}set -p -t $TMUX_PANE @pitwall_state $state; set -p -t $TMUX_PANE @pitwall_since $now; set -p -t $TMUX_PANE @pitwall_turn '$next_turn'; set -p -t $TMUX_PANE @pitwall_harness $harness; set -pu -t $TMUX_PANE @pitwall_urgent; set -pu -t $TMUX_PANE @pitwall_question; set -pu -t $TMUX_PANE @pitwall_choices; set -pu -t $TMUX_PANE @pitwall_reviewed; display-message -p yes" 2>/dev/null)
   [ "$applied" = yes ] || retry_parent_stop
   set --
   [ "$event" = TitleRest ] || set -- set -p -t "$TMUX_PANE" @pitwall_name "$(d=${CWD:-$PWD}; printf '%s' "${d##*/}")"
@@ -480,7 +498,12 @@ else
   set -pu -t "$TMUX_PANE" @pitwall_choices ';' \
     set -pu -t "$TMUX_PANE" @pitwall_reviewed
   [ -z "$review_generation" ] ||
-    set -- "$@" ';' set -pF -t "$TMUX_PANE" @pitwall_review_generation "$review_generation"
+    set -- "$@" ';' set -pF -t "$TMUX_PANE" @pitwall_review_generation "$review_generation" ';' \
+      set -p -t "$TMUX_PANE" @pitwall_result_since "$now" ';' \
+      set -pF -t "$TMUX_PANE" @pitwall_result_session '#{@pitwall_session}' ';' \
+      set -p -t "$TMUX_PANE" @pitwall_result_outcome "$result_outcome" ';' \
+      set -pu -t "$TMUX_PANE" @pitwall_result_reviewed
+  [ -z "$request" ] || set -- "$@" ';' set -p -t "$TMUX_PANE" @pitwall_request "$request"
 fi
 if [ -z "$guard" ] && [ -n "$foreground_generation" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'
@@ -563,10 +586,10 @@ route_tab
 # The spinner animates only while something works; the ticker exits on its own afterwards.
 [ "$state" = working ] && tmux run-shell -b "'$bin/pitwall-tick'" >/dev/null 2>&1
 # A lane that starts asking: its question read off the screen once it is drawn, and a toast that says it.
-[ "$state" = asking ] && tmux run-shell -b "sleep 0.6; '$bin/pitwall' _question '$TMUX_PANE' '$now'" >/dev/null 2>&1
+[ "$state" = asking ] && tmux run-shell -b "sleep 0.6; '$bin/pitwall' _question '$TMUX_PANE' '$now' '$request'" >/dev/null 2>&1
 # A lane that starts asking gets one check, ten minutes on (no polling): still asking since then means urgent.
 [ "$state" = asking ] && [ "${urgent_after:-0}" -gt 0 ] &&
-  tmux run-shell -b "sleep $urgent_after; '$bin/pitwall' _escalate '$TMUX_PANE' '$now'" >/dev/null 2>&1
+  tmux run-shell -b "sleep $urgent_after; '$bin/pitwall' _escalate '$TMUX_PANE' '$now' '$request'" >/dev/null 2>&1
 # When a turn ends, usage limits older than ten minutes refresh. No polling.
 case $state in
   done | idle) [ $((now - ${quota_at:-0})) -gt 600 ] && tmux run-shell -b "'$bin/pitwall' quota --refresh" >/dev/null 2>&1 ;;

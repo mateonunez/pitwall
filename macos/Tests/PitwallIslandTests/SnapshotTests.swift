@@ -31,6 +31,7 @@ import Testing
     #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
     #expect(snapshot.attention == 2)
     #expect(snapshot.active == 2)
+    #expect(snapshot.sessions.filter(\.isUnread).compactMap(\.statusTitle) == ["Failed · Unread", "Unread · Monitoring"])
     let acknowledged = Lane(id: "%6", state: "idle", session: "studio", window: "build",
                             harness: "codex", task: "Review changes", monitoring: nil, failed: true)
     let afterReview = PitwallSnapshot(lanes: [acknowledged], quotas: [], server: nil)
@@ -65,13 +66,15 @@ import Testing
     try script.write(to: tmux, atomically: true, encoding: .utf8)
     try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmux.path)
     let pitwall = directory.appendingPathComponent("pitwall")
-    try "#!/bin/sh\nprintf '%s\\n' '[]'\n".write(to: pitwall, atomically: true, encoding: .utf8)
+    let lane = #"{"id":"%1","state":"idle","session":"demo","window":"agent","harness":"codex","task":"","server":"12:34","agent_session":"first-thread"}"#
+    try "#!/bin/sh\n[ \"$*\" = 'ls --json --agent-session' ] || exit 1\nprintf '%s\\n' '[\(lane)]'\n"
+        .write(to: pitwall, atomically: true, encoding: .utf8)
     try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pitwall.path)
     let snapshot = PitwallSnapshot.read(pitwall: pitwall.path, environment: [
         "PATH": directory.path, "XDG_CONFIG_HOME": directory.path,
     ])
     #expect(snapshot.server == "12:34")
-    #expect(snapshot.lanes == [])
+    #expect(snapshot.lanes?.first?.agentSession == "first-thread")
     #expect(snapshot.tabs.map(\.window) == ["shell"])
     #expect(snapshot.currentPane == "%1")
 }
@@ -138,7 +141,10 @@ import Testing
 
 @MainActor
 @Test func findsRecoverableRecordsByTheirOriginalFolder() {
-    let rows = SavedLane.parse("grok\tsaved-1\t/tmp/A project\tmate\t0\tarchived\t0\t1\t12\ninvalid")
+    let record = "grok\tsaved-1\t/tmp/A project\tmate\t0\tarchived\t0\t1\t12"
+    let rows = SavedLane.parse(record + "\ninvalid", on: "95:123")
+    #expect(rows.first?.record == record)
+    #expect(rows.first?.server == "95:123")
     let model = IslandModel()
     model.recovery = .success(rows)
     model.setScope(.recover)

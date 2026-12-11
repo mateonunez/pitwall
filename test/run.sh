@@ -239,6 +239,50 @@ QP=$($T new-window -d -P -F '#{pane_id}' -t s: -n qa "printf '\\n  \$ pnpm relea
 hook "$QP" PermissionRequest; sleep 1.2
 eq "a lane that asks keeps its question and its answers" "$($T display -p -t "$QP" '#{@pitwall_question}|#{@pitwall_choices}')" "Allow pnpm release --tag v1?|1 Yes · 2 Yes, always · 3 No"
 pw() { TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" "$@"; }
+request=$($T display -p -t "$QP" '#{@pitwall_request}')
+since=$($T display -p -t "$QP" '#{@pitwall_since}')
+hook "$QP" PermissionRequest
+eq "duplicate waiting events keep the request identity" "$($T display -p -t "$QP" '#{@pitwall_request}')" "$request"
+eq "a waiting lane exports its request identity" "$(pw ls --json | python3 -I -c 'import json,sys; print(next(x["request"] for x in json.load(sys.stdin) if x["window"]=="qa"))')" "$request"
+$T set -p -t "$QP" @pitwall_question preserved
+pw _question "$QP" "$since" "$request.0"
+eq "a stale request callback cannot replace the current question" "$($T display -p -t "$QP" '#{@pitwall_question}')" preserved
+pw _question "$QP" "$since" "$request"
+prompt_race="$XDG_CONFIG_HOME/prompt-race"
+mkdir -p "$prompt_race"
+cat >"$prompt_race/tmux" <<'SH'
+#!/bin/sh
+case "$1:${6:-}" in
+  if-shell:capture-pane*)
+    captured=$("$REAL_TMUX" "$@") || exit "$?"
+    "$REAL_TMUX" set -p -t "$RACE_PANE" @pitwall_request "$NEXT_REQUEST" \; \
+      set -p -t "$RACE_PANE" @pitwall_question 'New question?'
+    printf '%s\n' "$captured"
+    ;;
+  *) exec "$REAL_TMUX" "$@" ;;
+esac
+SH
+chmod +x "$prompt_race/tmux"
+(
+  export REAL_TMUX="$(command -v tmux)" RACE_PANE="$QP" NEXT_REQUEST="$request.1" PATH="$prompt_race:$PATH"
+  pw _question "$QP" "$since" "$request"
+)
+eq "a request replaced during screen capture keeps its own question" \
+  "$($T show -pv -t "$QP" @pitwall_question)" 'New question?'
+# Earlier prompt capture jobs may still wake the shared ledger. Measure only these escalations.
+escalation_state="$XDG_STATE_HOME/escalation-test"
+mkdir -p "$escalation_state/pitwall/ledger"
+prompt_signal="$escalation_state/pitwall/ledger/.island"
+escalate() { TMUX="$SOCK,0,0" XDG_STATE_HOME="$escalation_state" "$ROOT/bin/pitwall" _escalate "$@"; }
+escalate "$QP" "$since" "$request"
+eq "a replaced request cannot make a newer request urgent" "$($T show -pqv -t "$QP" @pitwall_urgent)" ''
+eq "a stale escalation leaves Island asleep" "$(test ! -e "$prompt_signal" && echo quiet)" quiet
+escalate "$QP" "$since" "$request.1"
+eq "an urgent request wakes Island without adding data to its marker" \
+  "$(test -f "$prompt_signal" && test ! -s "$prompt_signal" && $T show -pv -t "$QP" @pitwall_urgent)" 1
+$T set -pu -t "$QP" @pitwall_urgent
+$T set -p -t "$QP" @pitwall_request "$request"
+pw _question "$QP" "$since" "$request"
 QR=$(pw ls | awk '$2 ~ /\/qa$/ { print $1 }')
 eq "the hook keeps today's ledger, and stats --today reads it" "$(pw stats --today --plain | awk -F '\t' -v p="$QP" '$1 == p { print ($4 >= 0 ? "ok" : "bad") }')" ok
 eq "ls --json carries an asking lane's question and choices, for agents" "$(pw ls --json | python3 -I -c 'import json,sys; l=[x for x in json.load(sys.stdin) if x["window"]=="qa"][0]; print(l["question"], "|", l["choices"])')" "Allow pnpm release --tag v1? | 1 Yes · 2 Yes, always · 3 No"
@@ -409,6 +453,13 @@ $T set -gu @pitwall-restore-retention-days
 $T kill-window -t "$checkpoint_pane"
 
 if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
+python3 -I "$ROOT/test/bookmarks.py" || fail=1
+python3 -I "$ROOT/test/mobile.py" || fail=1
+python3 -I "$ROOT/test/dashboard-fetch.py" || fail=1
+if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
+  node "$ROOT/mobile/sync-design.mjs" --check || fail=1
+  node --test "$ROOT/test/iphone-workspace.mjs" "$ROOT/test/mobile-design.mjs" "$ROOT/test/mobile-drafts.mjs" "$ROOT/test/mobile-receipts.mjs" || fail=1
+fi
 
 # Feature use is independent of lanes and reports both time windows and unobserved features.
 FEATURE_TEST=$(mktemp -d); ISOLATED="$ISOLATED $FEATURE_TEST"
@@ -440,7 +491,7 @@ eq "limits read as session and week" \
 eq "each window shows the time to its reset" \
   "$(quota '[{"provider":"codex","usage":{"primary":{"usedPercent":12,"resetsAt":"2027-01-15T09:30:00Z"},"secondary":{"usedPercent":91,"resetsAt":"2027-01-18T08:00:00Z"}}}]')" "codex 5h 12% ↻1h · wk 91% ↻3d"
 eq "a week on course to run out turns amber" \
-  "$(printf '%s' '[{"provider":"claude","usage":{"secondary":{"usedPercent":40}},"pace":{"secondary":{"willLastToReset":false}}}]' | "$ROOT/bin/pitwall-quota" 1800000000 | head -1 | grep -c '#f59e0b]40%')" 1
+  "$(printf '%s' '[{"provider":"claude","usage":{"secondary":{"usedPercent":40}},"pace":{"secondary":{"willLastToReset":false}}}]' | "$ROOT/bin/pitwall-quota" 1800000000 | head -1 | grep -Fc '#{E:@pitwall-tone-warn}]40%')" 1
 eq "no data, no segment" "$(quota '[]')" ""
 eq "a reset in the past is due, without a new countdown" \
   "$(quota '[{"provider":"codex","usage":{"primary":{"usedPercent":42,"resetsAt":"2027-01-15T07:59:59Z"}}}]')" "codex 5h 42% ↻due"
@@ -548,6 +599,9 @@ eq "refused: a name that is not lowercase" "$(bad name Bad 'lowercase letters')"
 eq "refused: a run outside the plugin" "$(bad run ../x 'inside the plugin')" 1
 eq "refused: an event pitwall does not send" "$(bad events lane.nope 'no event called lane.nope')" 1
 eq "refused: a command pitwall has" "$(bad command ls "pitwall ls is pitwall's own")" 1
+for builtin in agents bookmark island; do
+  eq "refused: a plugin claiming $builtin" "$(bad command "$builtin" "pitwall $builtin is pitwall's own")" 1
+done
 eq "refused: a newer pitwall than this one" "$(bad pitwall '>=99.0' 'needs pitwall >=99.0')" 1
 eq "refused: a segment somewhere pitwall does not draw" "$(bad segment_where sky 'segment_where is status or rule')" 1
 eq "none of them was installed" "$(ls "$XDG_DATA_HOME/pitwall/plugins" | tr '\n' ' ')" "demo opentimeline "
@@ -718,6 +772,15 @@ eq "tabs: the bottom bar is the panes' bottom border" "$($T show -gwv pane-borde
 $T set -p -t "$P1" @pitwall_state asking \; set -p -t "$P2" @pitwall_state done \; set -g @pitwall_quota 'Q-LIMITS' \; set -g @pitwall_clock '10:24 19 Nov'
 eq "tabs: another workspace is a pill with who waits there" "$($T display -p -t s:one '#{E:@pitwall-tabs-fmt}' | sed 's/#\[[^]]*\]//g' | grep -c 's ◆1 ✓1')" 1
 eq "tabs: the bottom rule carries the limits and the clock" "$($T display -p -t "$P2" '#{E:@pitwall-rule-fmt}' | sed 's/#\[[^]]*\]//g' | tr -s ' ')" " Q-LIMITS 10:24 "
+$T set -g @pitwall-theme light \; set -g @pitwall_quota '#[fg=#{E:@pitwall-tone-warn}]Q-LIMITS'
+eq "light: the tab strip and bottom rule both use a light surface" \
+  "$($T display -p -t "$P2" '#{E:@pitwall-tabs-fmt} #{E:@pitwall-rule-fmt}' | grep -o 'fill=#f3f3f0' | wc -l | tr -d ' ')" 2
+eq "light: cached quota uses the current palette" \
+  "$($T display -p -t "$P2" '#{E:@pitwall-rule-fmt}' | grep -Fc '#[fg=#854600]Q-LIMITS')" 1
+$T set -g @pitwall-theme dark
+eq "dark: the same cached quota renders with the dark palette" \
+  "$($T display -p -t "$P2" '#{E:@pitwall-rule-fmt}' | grep -Fc '#[fg=#f59e0b]Q-LIMITS')" 1
+$T set -gu @pitwall-theme
 eq "the machine sampler reads at least the cpu" "$("$ROOT/bin/pitwall-sys" --once | grep -c '^cpu [0-9]*%')" 1
 $T set -g @pitwall-layout inline \; run-shell "'$ROOT/pitwall.tmux'"
 eq "switching back gives the theme its status line again" "$($T show -gv status-position) $($T show -gwv pane-border-status)" "bottom off"
@@ -904,6 +967,7 @@ until_screen 'Open the folder in nvim'
 until_screen 'Open the branch.s PR'
 esc
 # Questions and unread results are reachable directly from Lanes.
+$B link-window -d -s lab:beta -t oss:
 lane oss:delta asking; lane lab:beta done
 $B set -p -t lab:alpha @pitwall_since "$((now - 1200))" \; set -p -t oss:delta @pitwall_since "$((now - 600))" \; set -p -t lab:beta @pitwall_since "$((now - 1800))"
 $B set -p -t lab:alpha @pitwall_question 'Approve the fixture?'
@@ -934,13 +998,14 @@ eq "Lanes ignores an old queued handoff and preserves its note" \
 esc
 # The CSI form is used by some terminals, while tmux's named F2 sends SS3.
 keys -H 1b 5b 31 32 7e
-until_screen '❯ state:done▏' && until_screen '✓ beta' && eq "F2 finds unread results" "$(lanes_shown)" 1
+until_screen '❯ state:done▏' && until_screen '✓ beta' && eq "F2 counts a linked unread lane once across workspaces" "$(lanes_shown)" 1
+$B unlink-window -t oss:beta
 keys Right
 until_screen 'Mark as read'
-$B set -p -t lab:beta @pitwall_since "$now"
+$B set -pF -t lab:beta @pitwall_review_generation '#{e|+|:#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0},1}'
 keys k
 until_screen 'the lane changed'
-eq "Mark as read leaves a newer completion unread" "$($B display -p -t lab:beta '#{@pitwall_state}')" done
+eq "Mark as read leaves a newer completion in the same second unread" "$($B display -p -t lab:beta '#{@pitwall_state}')" done
 keys -l beta; keys Right
 until_screen 'Mark as read' && keys k
 until_screen 'beta marked as read'
@@ -1120,7 +1185,8 @@ keys -l up
 until_screen 'UP A WORKSPACE' && eq "«up» lists the recipes, with how much of each is up" "$(screen | grep -c 'demo .*uplab · 2 tabs · down')" 1
 esc
 keys -l 'rename del'
-until_screen 'SUGGESTED' && eq "actions are searchable: «rename del» offers renaming delta first" "$(screen | grep '▌' | grep -c 'Rename tab · delta')" 1
+until_screen '❯ rename del▏' && until_screen '▌.*Rename tab · delta' &&
+  eq "actions are searchable: «rename del» offers renaming delta first" "$(screen | grep '▌' | grep -c 'Rename tab · delta')" 1
 esc
 D=$($B display -p -t oss:delta '#{pane_id}')
 keys -l delta; keys Right; keys -l x
@@ -1169,9 +1235,14 @@ until_screen 'rescue/beta' absent
 keys Enter
 until_screen 'yes, restore RESCUE/ALPHA'
 eq "opening restore confirmation creates no pane" "$($B list-panes -s -t '=rescue' -F '#{pane_id} #{@pitwall_session}')" "$EXISTING "
-esc
+printf 'claude\ts-saved-a\t/tmp\trescue\t0\talpha\t0\t1\t%s\n' "$now" >"$RECOVERY_STATE/pitwall/lanes/s-saved-a"
+keys -l y
+until_screen 'saved lane changed or is already running'
+eq "confirming a stale saved lane leaves the workspace alone" \
+  "$($B list-panes -s -t '=rescue' -F '#{pane_id} #{@pitwall_session}')" "$EXISTING "
 until_screen '▌.*rescue/alpha'
 until_screen 'rescue/beta' absent
+until_screen 'folder */tmp'
 keys Enter; keys y
 until_screen 'resume requested'
 eq "only the highlighted saved lane starts" "$($B list-panes -s -t '=rescue' -F '#{@pitwall_session}' | awk 'NF') $($B show -gqv @pitwall_restorable)" "s-saved-a 1"
@@ -1186,6 +1257,24 @@ keys -l restore
 until_screen '▌.*Find a recoverable lane'
 keys Enter
 until_screen 'rescue/beta'
+
+printf 'claude\ts-older-a\t%s\trescue\t0\talpha\t0\t1\t%s\n' "$SAVED_REPO" "$((now - 60))" >"$RECOVERY_STATE/pitwall/lanes/s-older-a"
+esc
+until_screen 'WORKSPACES'
+keys -l archive
+until_screen '▌.*Find a saved agent'
+keys Enter
+until_screen 'SAVED AGENTS'
+keys -l s-older-a
+until_screen 'session ID *s-older-a'
+keys Enter
+until_screen 'yes, restore RESCUE/ALPHA'
+keys y
+until_screen 'resume requested'
+older_tab=$($B list-panes -a -f '#{==:#{@pitwall_session},s-older-a}' -F '#{window_id}')
+eq "archive resumes a superseded agent in a separate tab" "$($B display -p -t "$older_tab" '#{window_panes}') $($B display -p -t "$EXISTING" '#{window_panes}')" '1 2'
+esc
+esc
 
 mkdir -p "$RECOVERY_STATE/personal project/nested" "$RECOVERY_STATE/personal project-other" "$RECOVERY_STATE/dotfiles"
 $B new-session -d -s scope -n personal -c "$RECOVERY_STATE/personal project/nested"
@@ -1224,6 +1313,9 @@ eq "the JSON snapshot includes its generation and decodes questions with control
 eq "desktop restore refuses a stale tmux generation before opening anything" \
   "$(scoped_pitwall restore --one s-saved-b --server '1:1' 2>&1) $($B list-panes -a -F '#{@pitwall_session}' | grep -c s-saved-b)" \
   'The tmux server changed or is unavailable. Refresh before resuming. 0'
+eq "desktop recovery listing refuses a stale tmux generation" \
+  "$(scoped_pitwall restore --list --server '1:1' 2>&1)" \
+  'The tmux server changed or is unavailable. Refresh before resuming.'
 scoped_pitwall _island-feature island-open
 ( export PITWALL_FEATURE_USAGE=off; scoped_pitwall _island-feature island-open )
 $B set -g @pitwall-feature-usage off
@@ -1482,6 +1574,39 @@ eq "Automanaged leaves a tab with a shell pane alone" "$(preview_ws)" pitwall-id
 $B kill-pane -t "$mix"
 until_workspace working
 eq "only agent panes remain and the tab routes automatically" "$(preview_ws)" working
+
+result_shell=$($B new-window -dP -t '=working:' -F '#{pane_id}' -n completed-shell 'exec /bin/bash --noprofile --norc -i')
+result_window=$($B display -p -t "$result_shell" '#{window_id}')
+$B set -p -t "$result_shell" @pitwall_state done \; set -p -t "$result_shell" @pitwall_harness claude \
+  \; set -p -t "$result_shell" @pitwall_session completed-shell
+preview_cli _route "$result_window"
+eq "a tracked result still routes to Review when its managed tab returns to a shell" \
+  "$($B display -p -t "$result_shell" '#{@pitwall_managed_bucket} #{@pitwall_state} #{pane_current_command}')" 'review done bash'
+preview_cli _restore-checkpoint
+eq "a shell with a pending result is not checkpointed as a running agent" \
+  "$(test ! -e "$XDG_STATE_HOME/pitwall/lanes/completed-shell" && echo absent)" absent
+eq "routing between managed workspaces does not invent a project origin" \
+  "$($B display -p -t "$result_shell" '#{@pitwall_managed_origin}')" ''
+$B set -p -t "$result_shell" @pitwall_state working
+preview_cli _route "$result_window"
+eq "a tracked agent can return to Working even when tmux reports its shell wrapper" \
+  "$($B display -p -t "$result_shell" '#{@pitwall_managed_bucket} #{@pitwall_state}')" 'working working'
+$B set -p -t "$result_shell" @pitwall_state done
+preview_cli _route "$result_window"
+preview_cli seen "$result_window"
+preview_cli _route "$result_window"
+eq "acknowledging the shell result routes it to Idle" \
+  "$($B display -p -t "$result_shell" '#{@pitwall_managed_bucket} #{@pitwall_state} #{@pitwall_reviewed}')" 'idle idle 1'
+$B kill-window -t "$result_window"
+
+ordinary_shell=$($B new-window -dP -t project: -F '#{pane_id}' -n ordinary-shell 'exec /bin/sh -i')
+ordinary_window=$($B display -p -t "$ordinary_shell" '#{window_id}')
+$B set -p -t "$ordinary_shell" @pitwall_state done \; set -p -t "$ordinary_shell" @pitwall_harness claude \
+  \; set -p -t "$ordinary_shell" @pitwall_session old-shell-session
+preview_cli _route "$ordinary_window"
+eq "a shell in a project workspace stays where it is even with old result metadata" \
+  "$($B display -p -t "$ordinary_shell" '#{session_name} #{@pitwall_state}')" 'project done'
+$B kill-window -t "$ordinary_window"
 
 mkdir -p "$XDG_CONFIG_HOME/pitwall/up"
 printf 'workspace = "preview-recipe"\n[[tab]]\nname = "readme"\n' >"$XDG_CONFIG_HOME/pitwall/up/preview-recipe.toml"
@@ -1847,6 +1972,8 @@ $WATCH kill-server
 $B kill-session -t '=ack-other'
 
 # A resumed thread can start moving before its hooks identify the new thread.
+# Leave room for process startup before testing the short idle deadline.
+preview_cli settings idle-after 30
 resume_pane=$($B new-window -dP -t project: -F '#{pane_id}' -n resumed-agent "exec $FAKE/codex 300")
 $B set -p -t "$resume_pane" @pitwall_session old-thread \; set -p -t "$resume_pane" @pitwall_state idle
 resume_window=$($B display -p -t "$resume_pane" '#{window_id}')
@@ -1855,7 +1982,6 @@ resume_title() { printf '\033]2;%s\007' "$1" >"$resume_tty"; }
 resume_where() { $B display -p -t "$resume_pane" '#{session_name}'; }
 i=0
 while [ "$($B display -p -t "$resume_pane" '#{pane_current_command}')" != codex ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
-preview_cli settings idle-after 3
 preview_cli _route "$resume_window"
 eq "a quiet resumed pane initially routes through Review" "$(resume_where)" review
 resume_title '⠙ Resumed thread | project'
@@ -1863,6 +1989,7 @@ i=0
 while [ "$(resume_where)" != working ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done
 eq "a busy Codex title routes a resumed tab to Working without reassigning the thread" \
   "$($B display -p -t "$resume_pane" '#{session_name} #{E:@pitwall-state-fmt} #{@pitwall_session}')" 'working working old-thread'
+preview_cli settings idle-after 3
 resume_title 'Resumed thread | project'
 i=0
 while [ "$(resume_where)" != review ] && [ "$i" -lt 40 ]; do sleep .1; i=$((i + 1)); done

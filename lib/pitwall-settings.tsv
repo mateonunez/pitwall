@@ -1,5 +1,6 @@
 grouping	workspace,state	workspace	Dashboard	Group lanes	Queues that need your attention stay at the top.
 layout	inline,tabs	inline	Appearance	Status layout	Inline decorates your tmux theme. Tabs puts workspaces and windows at the top with a status line below.
+theme	auto,light,dark	auto	Appearance	Theme	Auto follows the tmux client's terminal appearance. Light or dark overrides it. Reopen the dashboard to see the new colours.
 tab-caps	off,on	on	Appearance	Rounded tab ends	Tabs only. Round ends use Nerd Font glyphs. Turn this off for plain ends.
 tick-interval	interval	0.12	Appearance	Spinner interval	Seconds between spinner frames in tmux. Applies when the spinner next starts.
 color-strip	colour	#111111	Colours	Tab strip colour	Background of the strip in the Tabs layout. Enter a #RRGGBB hex colour.

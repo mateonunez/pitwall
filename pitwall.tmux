@@ -10,9 +10,19 @@ TAB=$(printf '\t')
 
 opt() { v=$(tmux show -gqv "$1"); printf %s "${v:-$2}"; }
 
-ASK=$(opt @pitwall-color-asking '#f59e0b')
-DONE=$(opt @pitwall-color-done '#00c758')
-GONE=$(opt @pitwall-color-gone '#fb2c36')
+LIGHT='#{||:#{==:#{@pitwall-theme},light},#{&&:#{!=:#{@pitwall-theme},dark},#{==:#{client_theme},light}}}'
+tmux set -g @pitwall-light "$LIGHT"
+tone() { printf '%s' "#{?$LIGHT,$1,$2}"; }
+ASK=$(opt @pitwall-color-asking "$(tone '#854600' '#f59e0b')")
+DONE=$(opt @pitwall-color-done "$(tone '#11683b' '#00c758')")
+GONE=$(opt @pitwall-color-gone "$(tone '#b0202b' '#fb2c36')")
+TEXT=$(tone '#20252d' '#f3f4f6')
+MUTED=$(tone '#4b5665' '#b0b8c5')
+DIM=$(tone '#536071' '#a2adbd')
+SEP=$(tone '#6a7482' '#8591a2')
+tmux set -g @pitwall-tone-text "$TEXT" \; set -g @pitwall-tone-muted "$MUTED" \
+  \; set -g @pitwall-tone-dim "$DIM" \; set -g @pitwall-tone-sep "$SEP" \
+  \; set -g @pitwall-tone-warn "$ASK" \; set -g @pitwall-tone-danger "$GONE"
 KEY_NEXT=$(opt @pitwall-key-next 'a')
 KEY_RESTORE=$(opt @pitwall-key-restore 'R')
 KEY_DASH=$(opt @pitwall-key-dashboard 'Space')
@@ -107,7 +117,7 @@ tmux set -g @pitwall-glyph-plain "$(glyph '' '' '')"
 OTHER_OUTCOME="#{?#{m:*x*,#{W:#{?$FAILED_TAB_UNREAD,x,}}},#[fg=$GONE]✗ #{session_name}  ,#{?#{m:*done*,#{W:#{P:$S }}},#[fg=$DONE]✓ #{session_name}  ,}}"
 OTHERS="#{S:#{?#{!=:#{session_name},#{client_session}},#{?#{m:*asking*,#{W:#{P:$S }}},#[fg=$ASK bold]◆ #{session_name}#[nobold]  ,$OTHER_OUTCOME},}}"
 UNREAD_MARK="#{?#{&&:$AUTO_ON,$FAILED_UNREAD},#[fg=$GONE bold]✗ ,#[fg=$DONE bold]✓ }"
-tmux set -g @pitwall-summary "$OTHERS#{W:#{P:#{?#{==:$S,asking},#[fg=$ASK bold]◆ ,}#{?#{==:$S,done},$UNREAD_MARK,}}}#[nobold]#{?#{&&:#{@pitwall_restorable},#{!=:#{@pitwall_restorable},0}},#[fg=$ASK]↺ #{@pitwall_restorable}  ,}#{E:@pitwall-segments}#{?#{@pitwall_quota},#{@pitwall_quota}  ,}"
+tmux set -g @pitwall-summary "$OTHERS#{W:#{P:#{?#{==:$S,asking},#[fg=$ASK bold]◆ ,}#{?#{==:$S,done},$UNREAD_MARK,}}}#[nobold]#{?#{&&:#{@pitwall_restorable},#{!=:#{@pitwall_restorable},0}},#[fg=$ASK]↺ #{@pitwall_restorable}  ,}#{E:@pitwall-segments}#{?#{@pitwall_quota},#{E:@pitwall_quota}  ,}"
 
 # Put the glyph before the window name in whatever format the theme already has.
 inject() { # $1 option, $2 glyph option
@@ -139,8 +149,10 @@ case $status_mouse in
   'switch-client -t =' | 'switch-client -t=' | *'m/r:^pw@'*) native_status_mouse=switch-client ;;
 esac
 if [ "$status_layout" = tabs ]; then
-  STRIP=$(opt @pitwall-color-strip '#111111') TABBG=$(opt @pitwall-color-tab '#2a2a2a') PILL=$(opt @pitwall-color-pill '#1f1f1f')
-  MUTED='#9ca3af' DIM='#6b7280' TEXT='#f3f4f6' DARK='#0a0a0a' SEP='#4b5563'
+  STRIP=$(opt @pitwall-color-strip "$(tone '#f3f3f0' '#111111')")
+  TABBG=$(opt @pitwall-color-tab "$(tone '#e3e7ed' '#2a2a2a')")
+  PILL=$(opt @pitwall-color-pill "$(tone '#e5e8ec' '#23262b')")
+  HEREBG=$(tone '#ffdfad' '#f59e0b')
   if [ "$(opt @pitwall-tab-caps on)" = on ]; then L='' R=''; else L=' ' R=' '; fi # Nerd Font half circles
   count() { printf '%s' "#{n:#{W:#{P:#{?$1,x,}}}}"; }
   A=$(count "#{==:$S,asking}") K=$(count "#{==:$S,working}")
@@ -148,7 +160,7 @@ if [ "$status_layout" = tabs ]; then
   M="#{?#{==:#{@pitwall_managed_bucket},monitoring},$WORKSPACE_WINDOWS,0}"
   tmux set -g @pitwall-tabs-workspace-fg "#{?$AUTO_ON,$fg_format,}"
   workspace_bg='#{E:@pitwall-workspace-accent}' workspace_fg='#{E:@pitwall-tabs-workspace-fg}'
-  here_bg="#{?$workspace_bg,$workspace_bg,$ASK}" here_fg="#{?$workspace_fg,$workspace_fg,$DARK}"
+  here_bg="#{?$workspace_bg,$workspace_bg,$HEREBG}" here_fg="#{?$workspace_fg,$workspace_fg,#201506}"
   away_bg="#{?$workspace_bg,$workspace_bg,$PILL}" away_fg="#{?$workspace_fg,$workspace_fg,$DIM}"
   tab_bg="#{?$workspace_bg,$workspace_bg,#{?$HAS_DRAFT,#{@pitwall_draft_bg},$TABBG}}"
   tab_fg="#{?$workspace_fg,$workspace_fg,#{?$HAS_DRAFT,#{@pitwall_draft_fg},$TEXT}}"
@@ -189,10 +201,10 @@ if [ "$status_layout" = tabs ]; then
   tmux set -g @pitwall-tabs-fmt "#[fill=$STRIP bg=$STRIP]#[align=left] $groups#[align=right bg=$STRIP]$RIGHT"
   # The right side gives way as the pane narrows: everything, then cpu, memory and disk, then the clock alone.
   ROOM='#{e|-:#{pane_width},#{?pane_at_left,60,0}}'
-  FULL="#{E:@pitwall-rule-segments}#{?#{@pitwall_system},#{@pitwall_system}#[fg=$SEP] · ,}#[fg=$TEXT]#{@pitwall_clock} #[default]" # plugins' rule pieces first
-  SHORT="#{?#{@pitwall_system_short},#{@pitwall_system_short}#[fg=$SEP] · ,}#[fg=$TEXT]#{=5:@pitwall_clock} #[default]"
+  FULL="#{E:@pitwall-rule-segments}#{?#{@pitwall_system},#{E:@pitwall_system}#[fg=$SEP] · ,}#[fg=$TEXT]#{@pitwall_clock} #[default]" # plugins' rule pieces first
+  SHORT="#{?#{@pitwall_system_short},#{E:@pitwall_system_short}#[fg=$SEP] · ,}#[fg=$TEXT]#{=5:@pitwall_clock} #[default]"
   CLOCK="#[fg=$TEXT]#{=5:@pitwall_clock} #[default]"
-  tmux set -g @pitwall-rule-fmt "#{?pane_at_bottom,#{?pane_at_left,#[fg=$MUTED] #{?#{@pitwall_quota},#{@pitwall_quota} ,}#[default],}#[align=right]#{?pane_at_right, #{?#{e|>=:$ROOM,92},$FULL,#{?#{e|>=:$ROOM,48},$SHORT,$CLOCK}},},}"
+  tmux set -g @pitwall-rule-fmt "#{?pane_at_bottom,#[fill=$STRIP bg=$STRIP]#{?pane_at_left,#[fg=$MUTED] #{?#{@pitwall_quota},#{E:@pitwall_quota} ,},}#[align=right]#{?pane_at_right, #{?#{e|>=:$ROOM,92},$FULL,#{?#{e|>=:$ROOM,48},$SHORT,$CLOCK}},},}"
   # Remember what the theme had, once, to give it back if the layout is switched off.
   if [ "$(tmux show -gqv 'status-format[0]')" != '#{E:@pitwall-tabs-fmt}' ]; then
     tmux set -g @pitwall_prev_status "$(tmux show -gqv 'status-format[0]')" \
@@ -298,7 +310,7 @@ remember_key() {
 remember_key dashboard "$KEY_DASH"
 remember_key next "$KEY_NEXT"
 remember_key restore "$KEY_RESTORE"
-set -- -b rounded -S 'fg=#404040'
+set -- -b rounded -S 'fg=#767676'
 case $TMUX_VERSION in 3.2*) set -- ;; esac
 tmux bind -N "pitwall: the dashboard (type to find a lane, a workspace or an action; tab for actions)" "$KEY_DASH" display-popup -E -w 84% -h 78% -y "$DASH_Y" "$@" "'$BASH_BIN' '$DIR/bin/pitwall-dash'"
 tmux bind -N "pitwall: next lane that needs you (again to cycle)" "$KEY_NEXT" run-shell "'$DIR/bin/pitwall' next"

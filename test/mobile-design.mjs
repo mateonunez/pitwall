@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
+} from '../mobile/design.mjs';
+
+function luminance(color) {
+  const [red, green, blue] = color.slice(1).match(/.{2}/g).map((hex) => {
+    const channel = Number.parseInt(hex, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+for (const [mode, theme] of Object.entries(themes)) {
+  test(`${mode} workspace and action text keep a 4.5:1 contrast ratio`, () => {
+    const check = (foreground, background) => {
+      const [dark, light] = [luminance(theme[foreground]), luminance(theme[background])].sort((a, b) => a - b);
+      assert((light + 0.05) / (dark + 0.05) >= 4.5, `${foreground} on ${background}`);
+    };
+    for (const token of ['foreground', 'muted', 'brandText', 'success', 'danger', 'review']) {
+      for (const surface of ['background', 'surface', 'surfaceHover']) check(token, surface);
+    }
+    check('brandText', 'brandSoft');
+    check('brandInk', 'brand');
+    check('brandInk', 'brandHover');
+    assert(metrics.control >= 44);
+  });
+}
+
+test('workspace groups keep favorites first and share lane labels and context', () => {
+  const working = { state: 'working', agent: 'codex', project: 'Pitwall', workspace: 'Review' };
+  const favorite = { state: 'monitoring', favorite: true, agent: 'hermes', workspace: 'Review' };
+  const waiting = { state: 'asking', urgent: true, agent: 'claude', workspace: 'Review' };
+  assert.deepEqual(lanesInGroup([working, favorite, waiting], laneGroups.active.states), [favorite, working]);
+  assert.deepEqual(lanePresentation(waiting), ['Urgent', 'warning']);
+  assert.deepEqual(lanePresentation(favorite), ['Monitoring', 'success']);
+  assert.equal(laneContext(working), 'Pitwall · Codex');
+  assert.equal(laneContext(favorite), 'Workspace Review · Hermes');
+});
+
+test('workspace search combines lane text and the selected filter', () => {
+  const active = { name: 'Docs', state: 'working', agent: 'hermes', project: 'Pitwall', workspace: 'Local' };
+  const favorite = { name: 'Export', state: 'done', agent: 'codex', project: 'Pitwall', favorite: true };
+  const waiting = { name: 'Design', state: 'asking', agent: 'claude', urgent: true };
+  const failure = { name: 'Failed sync', state: 'failed', unread: true };
+  const lanes = [active, favorite, waiting, failure];
+  assert.deepEqual(Object.keys(laneFilters), ['all', 'attention', 'active', 'review', 'favorites']);
+  assert.deepEqual(findLanes(lanes, '   HERMES  working   local  ', 'active'), [active]);
+  assert.deepEqual(findLanes(lanes, 'pitwall'), [active, favorite]);
+  assert.deepEqual(findLanes(lanes, ' urgent claude ', 'attention'), [waiting]);
+  assert.equal(laneFilters.review, 'Unread');
+  assert.deepEqual(findLanes(lanes, '', 'review'), [favorite, failure]);
+  assert.deepEqual(findLanes([{ ...failure, unread: false }], '', 'review'), []);
+  assert.deepEqual(findLanes(lanes, 'pitwall', 'favorites'), [favorite]);
+  assert.deepEqual(findLanes(lanes, 'hermes', 'favorites'), []);
+  assert.equal(emptyLanesMessage([], 'favorites'), 'No agent lanes are available.');
+  assert.equal(emptyLanesMessage([active], 'favorites'), 'No favorites yet.');
+  assert.equal(emptyLanesMessage(lanes, 'favorites'), 'No lanes match this view.');
+});
