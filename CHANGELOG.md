@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/mateonunez/pitwall/compare/v0.3.0...v0.3.1) (2026-12-11)
+
+
+### Features
+
+* **main:** add the web and iPhone workspace ([0545c66](https://github.com/mateonunez/pitwall/commit/0545c6686bd45fe53127eccb85d4cfae65ab1ac9))
+* **main:** refine the mobile workspace and terminal ([4b02e34](https://github.com/mateonunez/pitwall/commit/4b02e3401543ef907bd4fb53a0088925044c0f5e))
+
 ## [0.3.0](https://github.com/mateonunez/pitwall/compare/v0.2.5...v0.3.0) (2026-12-07)
 
 
