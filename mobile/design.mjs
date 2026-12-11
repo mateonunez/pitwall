@@ -1,15 +1,20 @@
 export const metrics = {
   control: 44,
+  button: 36,
+  buttonSmall: 32,
+  buttonRadius: 8,
   radiusSm: 6,
   radius: 10,
   controlPadding: 12,
   signal: 7,
 };
 
+export function keyboardIsOpen(layoutHeight, visibleHeight, scale) {
+  return scale === 1 && layoutHeight - visibleHeight >= 120;
+}
+
 const common = {
   brand: '#f59e0b',
-  brandInk: '#201404',
-  brandHover: '#f8ae31',
   terminalBg: '#0c0c0c',
   terminalInk: '#e8e7e1',
 };
@@ -82,7 +87,8 @@ export function findLanes(lanes, query, filter = 'all') {
     if ((states && !states.includes(lane.state)) || (filter === 'favorites' && !lane.favorite)) return false;
     if (filter === 'review' && !(lane.unread ?? (lane.state === 'done' || lane.state === 'failed'))) return false;
     if (!terms.length) return true;
-    const text = [lane.name, laneContext(lane), lane.workspace, lanePresentation(lane)[0]].join(' ').toLowerCase();
+    const workspace = lane.workspace && `Workspace ${lane.workspace}`;
+    const text = [lane.name, laneContext(lane), workspace, lanePresentation(lane)[0]].join(' ').toLowerCase();
     return terms.every((term) => text.includes(term));
   });
 }
@@ -104,8 +110,6 @@ export function lanePresentation(lane) {
 
 export function laneContext(lane) {
   const agent = { claude: 'Claude', codex: 'Codex', hermes: 'Hermes' }[lane.agent] || lane.agent;
-  const location = lane.project && lane.project !== lane.workspace
-    ? lane.project
-    : lane.workspace && `Workspace ${lane.workspace}`;
+  const location = lane.project || lane.workspace;
   return [location, agent].filter(Boolean).join(' · ');
 }

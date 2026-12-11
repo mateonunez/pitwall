@@ -22,22 +22,29 @@ export function laneLabel(lane) {
   return lanePresentation(lane)[0];
 }
 
+export function laneStateLabel(lane) {
+  const [label, tone] = lanePresentation(lane);
+  const state = element('span', '', 'lane-state');
+  state.dataset.tone = tone;
+  const mark = element('span', '', 'lane-marker');
+  mark.setAttribute('aria-hidden', 'true');
+  state.append(mark, element('span', label));
+  return state;
+}
+
 export function laneRow(lane, expanded, openTerminal, favorite, pending) {
   const row = element('li', '', 'lane');
   row.dataset.lane = laneKey(lane);
   const title = element('span', '', 'lane-copy');
-  title.append(element('strong', lane.name), element('span', laneContext(lane), 'lane-meta'));
-  const [label, tone] = lanePresentation(lane);
-  const state = element('span', label, 'lane-state');
-  state.dataset.tone = tone;
-  const mark = lane.favorite ? element('span', '★', 'lane-star') : element('span', '', 'lane-marker');
+  const name = element('strong', lane.name);
   if (lane.favorite) {
-    mark.setAttribute('role', 'img');
-    mark.setAttribute('aria-label', 'Favorite');
-  } else {
-    mark.dataset.tone = state.dataset.tone;
-    mark.setAttribute('aria-hidden', 'true');
+    const star = element('span', '★', 'lane-star');
+    star.setAttribute('role', 'img');
+    star.setAttribute('aria-label', 'Favorite');
+    name.append(star);
   }
+  title.append(name, element('span', laneContext(lane), 'lane-meta'));
+  const state = laneStateLabel(lane);
   const metadata = [];
   if (lane.since) metadata.push(`Since ${timeLabel(lane.since)}`);
   if (lane.project && lane.project !== lane.workspace) metadata.push(`Current workspace: ${lane.workspace}`);
@@ -48,7 +55,7 @@ export function laneRow(lane, expanded, openTerminal, favorite, pending) {
     details.open = expanded.has(row.dataset.lane);
     const summary = element('summary', '', 'lane-row');
     summary.dataset.action = 'details';
-    summary.append(mark, title, state, element('span', '', 'chevron'));
+    summary.append(title, state, element('span', '', 'chevron'));
     details.append(summary);
     if (lane.question) details.append(element('p', lane.question, 'lane-detail lane-question'));
     if (metadata.length) details.append(element('p', metadata.join(' · '), 'lane-detail'));
@@ -67,7 +74,7 @@ export function laneRow(lane, expanded, openTerminal, favorite, pending) {
     row.append(details);
   } else {
     const line = element('div', '', 'lane-row');
-    line.append(mark, title, state);
+    line.append(title, state);
     row.append(line);
   }
 

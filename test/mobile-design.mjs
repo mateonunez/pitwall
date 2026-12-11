@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
+  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
 } from '../mobile/design.mjs';
 
 function luminance(color) {
@@ -22,11 +22,20 @@ for (const [mode, theme] of Object.entries(themes)) {
       for (const surface of ['background', 'surface', 'surfaceHover']) check(token, surface);
     }
     check('brandText', 'brandSoft');
-    check('brandInk', 'brand');
-    check('brandInk', 'brandHover');
-    assert(metrics.control >= 44);
+    check('background', 'foreground');
   });
 }
+
+test('compact button sizes preserve a separate touch target', () => {
+  assert(metrics.buttonSmall < metrics.button);
+  assert(metrics.button < metrics.control && metrics.control >= 44);
+});
+
+test('terminal keyboard mode distinguishes the keyboard from browser chrome and pinch zoom', () => {
+  assert.equal(keyboardIsOpen(844, 470, 1), true);
+  assert.equal(keyboardIsOpen(844, 776, 1), false);
+  assert.equal(keyboardIsOpen(844, 470, 1.5), false);
+});
 
 test('workspace groups keep favorites first and share lane labels and context', () => {
   const working = { state: 'working', agent: 'codex', project: 'Pitwall', workspace: 'Review' };
@@ -36,7 +45,7 @@ test('workspace groups keep favorites first and share lane labels and context', 
   assert.deepEqual(lanePresentation(waiting), ['Urgent', 'warning']);
   assert.deepEqual(lanePresentation(favorite), ['Monitoring', 'success']);
   assert.equal(laneContext(working), 'Pitwall · Codex');
-  assert.equal(laneContext(favorite), 'Workspace Review · Hermes');
+  assert.equal(laneContext(favorite), 'Review · Hermes');
 });
 
 test('workspace search combines lane text and the selected filter', () => {
@@ -47,6 +56,7 @@ test('workspace search combines lane text and the selected filter', () => {
   const lanes = [active, favorite, waiting, failure];
   assert.deepEqual(Object.keys(laneFilters), ['all', 'attention', 'active', 'review', 'favorites']);
   assert.deepEqual(findLanes(lanes, '   HERMES  working   local  ', 'active'), [active]);
+  assert.deepEqual(findLanes(lanes, 'workspace local working', 'active'), [active]);
   assert.deepEqual(findLanes(lanes, 'pitwall'), [active, favorite]);
   assert.deepEqual(findLanes(lanes, ' urgent claude ', 'attention'), [waiting]);
   assert.equal(laneFilters.review, 'Unread');

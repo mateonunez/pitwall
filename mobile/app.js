@@ -1,6 +1,6 @@
 import { laneAction } from './controls.js';
-import { element, laneKey, laneLabel, laneRow, timeLabel, usageCards } from './components.js';
-import { emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanesInGroup } from './design.mjs';
+import { element, laneKey, laneLabel, laneRow, laneStateLabel, timeLabel, usageCards } from './components.js';
+import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup } from './design.mjs';
 import {
   controlling,
   embeddedTerminal as embedded,
@@ -36,6 +36,25 @@ const reviewButton = byId('terminal-review');
 const terminalFavorite = byId('terminal-favorite');
 const terminalBookmark = byId('terminal-bookmark');
 const bookmarksButton = byId('bookmarks-open');
+const workspaceMore = byId('workspace-more');
+const compactWorkspace = matchMedia('(max-width: 37rem)');
+workspaceMore.open = !compactWorkspace.matches;
+compactWorkspace.addEventListener('change', ({ matches }) => { workspaceMore.open = !matches; });
+document.addEventListener('pointerdown', (event) => {
+  if (compactWorkspace.matches && workspaceMore.open &&
+      !workspaceMore.contains(event.target) && !event.target.closest('dialog[open]')) {
+    workspaceMore.open = false;
+  }
+});
+workspaceMore.addEventListener('keydown', (event) => {
+  if (!compactWorkspace.matches || !workspaceMore.open || event.key !== 'Escape') return;
+  event.preventDefault();
+  workspaceMore.open = false;
+  workspaceMore.querySelector('summary').focus();
+});
+byId('usage-link').addEventListener('click', () => {
+  if (compactWorkspace.matches) workspaceMore.open = false;
+});
 const laneSwitcher = byId('lane-switcher');
 const switchLaneButton = byId('terminal-switch');
 const switchSearch = byId('lane-switch-search');
@@ -133,8 +152,8 @@ function lanePickerRow(lane, select) {
   button.type = 'button';
   button.dataset.terminal = lane.terminal;
   const copy = element('span', '', 'lane-copy');
-  copy.append(element('strong', lane.name), element('span', laneContext(lane), 'metadata'));
-  button.append(copy, element('span', laneLabel(lane), 'metadata'));
+  copy.append(element('strong', lane.name), element('span', laneContext(lane), 'lane-meta'));
+  button.append(copy, laneStateLabel(lane));
   button.addEventListener('click', () => select(lane.terminal));
   item.append(button);
   return item;
@@ -328,6 +347,7 @@ function showTerminalActivity() {
   reviewButton.hidden = !canReview;
   const reviewDisabled = Boolean(reviewJob || (canReview && terminalLane.review === staleReview));
   reviewButton.setAttribute('aria-disabled', String(reviewDisabled));
+  placeTerminalActions();
 }
 
 function display(snapshot, fresh = false) {
@@ -834,7 +854,7 @@ function recoveryRow(target, lane, pending, isCurrent) {
   const row = element('li', '', 'lane saved-lane');
   const copy = element('div', '', 'lane-copy');
   const context = lane ? laneContext(lane) : pending.dispatched ? 'Resume requested' : 'Pending resume';
-  const metadata = element('span', context, 'metadata');
+  const metadata = element('span', context, 'lane-meta');
   row.dataset.find = `${name} ${context}`.toLowerCase();
   copy.append(element('strong', name), metadata);
   const date = new Date(lane?.updatedAt * 1000);
@@ -1002,7 +1022,8 @@ async function loadBookmarks(view, success = '') {
     const names = await response.json();
     if (bookmarkView !== view) return;
     bookmarkList.replaceChildren(...names.map((name) => {
-      const row = element('li', '', 'lane');
+      const row = element('li', '', 'lane saved-lane');
+      const copy = element('div', '', 'lane-copy');
       const button = element('button', 'Resume', 'control');
       button.type = 'button';
       button.setAttribute('aria-label', `Resume ${name}`);
@@ -1016,9 +1037,11 @@ async function loadBookmarks(view, success = '') {
         replaceText(bookmarkStatus, `Resume ${name}? Already running conversations stay open.`);
         byId('bookmark-cancel').focus();
       });
-      row.append(element('strong', name, 'lane-name'), button);
+      copy.append(element('strong', name));
+      row.append(copy, button);
       return row;
     }));
+    bookmarkList.hidden = !names.length;
     replaceText(bookmarkStatus, success || (names.length ? '' : 'No bookmarks yet.'));
   } catch {
     if (bookmarkView === view) replaceText(bookmarkStatus, success || 'Could not load bookmarks. Reopen to retry.');
@@ -1034,11 +1057,11 @@ function showBookmarks(lane) {
   bookmarkName.value = '';
   bookmarkForm.hidden = false;
   bookmarkConfirm.hidden = true;
-  bookmarkList.hidden = Boolean(lane);
+  bookmarkList.hidden = true;
   bookmarkList.replaceChildren();
   replaceText(bookmarkStatus, lane ? '' : 'Loading bookmarks…');
   bookmarks.showModal();
-  (lane ? bookmarkName : title).focus();
+  if (lane) bookmarkName.focus();
   if (!lane) loadBookmarks(view);
 }
 
@@ -1343,10 +1366,33 @@ terminal.addEventListener('findoutput', () => {
   if (controlling()) previewTerminal();
   openHistorySearch();
 });
+function placeTerminalActions() {
+  const menu = byId('terminal-view-menu');
+  const tools = byId('terminal-tools');
+  const update = byId('terminal-update');
+  const activity = byId('terminal-request');
+  const keyboard = terminal.hasAttribute('data-keyboard-open');
+  const compactActivity = keyboard && terminalLane?.state !== 'asking';
+  if ((update.parentElement === menu) !== keyboard) {
+    if (keyboard) menu.prepend(update);
+    else tools.prepend(update);
+  }
+  if ((activity.parentElement === menu) !== compactActivity) {
+    if (compactActivity) update.after(activity);
+    else tools.after(activity);
+  }
+}
+
 function resizeForKeyboard() {
-  document.documentElement.style.setProperty('--visible-height', `${window.visualViewport.height}px`);
+  const { height, offsetTop, scale } = window.visualViewport;
+  document.documentElement.style.setProperty('--visible-height', `${height}px`);
+  terminal.style.setProperty('--visible-top', `${offsetTop}px`);
+  const compactTerminal = matchMedia('(max-width: 40rem), (max-height: 34rem) and (pointer: coarse)').matches;
+  terminal.toggleAttribute('data-keyboard-open', compactTerminal && keyboardIsOpen(innerHeight, height, scale));
+  placeTerminalActions();
 }
 window.visualViewport?.addEventListener('resize', resizeForKeyboard);
+window.visualViewport?.addEventListener('scroll', resizeForKeyboard);
 if (window.visualViewport) resizeForKeyboard();
 if (embeddedRecovery) {
   document.body.dataset.view = 'recovery';

@@ -19,6 +19,9 @@ function properties(tokens, indent) {
 const root = {
   ...themes.dark,
   control: `${metrics.control}px`,
+  button: `${metrics.button / 16}rem`,
+  buttonSmall: `${metrics.buttonSmall / 16}rem`,
+  buttonRadius: `${metrics.buttonRadius / 16}rem`,
   radiusSm: `${metrics.radiusSm / 16}rem`,
   radius: `${metrics.radius / 16}rem`,
   controlPadding: `${metrics.controlPadding / 16}rem`,

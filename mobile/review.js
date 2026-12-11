@@ -147,6 +147,9 @@ export function reviewQueue({ openTerminal, embedded, refresh }) {
     projectionAttach.hidden = !canMark || !current;
     terminal.disabled = !current;
     mark.hidden = !canMark || !current;
+    const needsReview = canMark && current && !current.result.reviewedAt;
+    mark.classList.toggle('control-solid', Boolean(needsReview));
+    terminal.classList.toggle('control-solid', !needsReview);
     mark.setAttribute('aria-disabled', String(!current || busy || Boolean(current.result.reviewedAt)));
     mark.textContent = current?.result.reviewedAt ? 'Reviewed' : 'Mark reviewed';
     if (!current) {

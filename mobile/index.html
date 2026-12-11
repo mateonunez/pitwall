@@ -26,10 +26,10 @@
             <time id="status-time" hidden></time>
           </div>
           <button class="control control-quiet" id="notifications" type="button" aria-haspopup="dialog" hidden>Alerts</button>
-          <a class="control control-icon" id="reload" href="" aria-label="Reload Pitwall" title="Reload Pitwall">
+          <a class="control control-icon control-quiet" id="reload" href="" aria-label="Reload Pitwall" title="Reload Pitwall">
             <span aria-hidden="true">↻</span>
           </a>
-          <button class="control control-icon" id="refresh" type="button" aria-label="Refresh" title="Refresh" hidden>
+          <button class="control control-icon control-quiet" id="refresh" type="button" aria-label="Refresh" title="Refresh" hidden>
             <span aria-hidden="true">↻</span>
           </button>
         </div>
@@ -46,14 +46,19 @@
             <h1 id="workspace" tabindex="-1">Agents</h1>
             <p id="lane-total" class="metadata" hidden></p>
           </div>
-          <div class="page-actions">
+          <div class="page-actions workspace-actions">
             <a class="control control-primary" id="review-open" href="?view=review" hidden>Review</a>
             <button class="control control-solid" id="launch-open" type="button" aria-haspopup="dialog" hidden>
               <span class="plus-icon" aria-hidden="true"></span> New agent
             </button>
-            <button class="control control-quiet" id="recovery-open" type="button" aria-haspopup="dialog" hidden>Saved agents</button>
-            <button class="control control-quiet" id="bookmarks-open" type="button" aria-haspopup="dialog" hidden>Bookmarks</button>
-            <a class="control control-quiet usage-link" id="usage-link" href="#limits" hidden>Usage <span aria-hidden="true">↓</span></a>
+            <details class="terminal-display workspace-more" id="workspace-more" open>
+              <summary class="control control-icon control-quiet" aria-label="More workspace actions"><span aria-hidden="true">⋯</span></summary>
+              <div class="terminal-menu workspace-secondary">
+                <button class="control control-quiet" id="recovery-open" type="button" aria-haspopup="dialog" hidden>Saved agents</button>
+                <button class="control control-quiet" id="bookmarks-open" type="button" aria-haspopup="dialog" hidden>Bookmarks</button>
+                <a class="control control-quiet usage-link" id="usage-link" href="#limits" hidden>Usage <span aria-hidden="true">↓</span></a>
+              </div>
+            </details>
           </div>
         </header>
         <noscript>Pitwall needs JavaScript to display live lanes.</noscript>
@@ -186,15 +191,16 @@
         </div>
       </section>
     </main>
-    <dialog id="recovery" class="alerts-dialog" aria-labelledby="recovery-title">
-      <div class="alerts-content">
-        <header class="alerts-header">
+    <dialog id="recovery" class="workspace-dialog" aria-labelledby="recovery-title">
+      <div class="dialog-content">
+        <header class="dialog-header">
           <h2 id="recovery-title" tabindex="-1">Saved agents</h2>
           <form method="dialog">
-            <button type="submit" class="control control-icon" aria-label="Close saved agents" autofocus>×</button>
+            <button type="submit" class="control control-icon control-quiet" aria-label="Close saved agents" autofocus>×</button>
           </form>
         </header>
         <div class="search" hidden>
+          <span class="search-icon" aria-hidden="true"></span>
           <label class="sr-only" for="recovery-search">Find saved agents</label>
           <input id="recovery-search" type="search" placeholder="Find saved agents" autocomplete="off" disabled>
         </div>
@@ -206,38 +212,34 @@
         <ul id="recovery-rows" class="lanes" aria-label="Saved agents" hidden></ul>
       </div>
     </dialog>
-    <dialog id="bookmarks" class="alerts-dialog" aria-labelledby="bookmarks-title">
-      <div class="alerts-content">
-        <header class="alerts-header">
-          <h2 id="bookmarks-title" tabindex="-1">Bookmarks</h2>
-          <form method="dialog"><button type="submit" class="control control-icon" aria-label="Close bookmarks">×</button></form>
+    <dialog id="bookmarks" class="workspace-dialog" aria-labelledby="bookmarks-title">
+      <div class="dialog-content">
+        <header class="dialog-header">
+          <h2 id="bookmarks-title">Bookmarks</h2>
+          <form method="dialog"><button type="submit" class="control control-icon control-quiet" aria-label="Close bookmarks" autofocus>×</button></form>
         </header>
-        <form id="bookmark-form" class="alerts-content">
+        <p id="bookmarks-status" class="metadata" role="status"></p>
+        <ul id="bookmark-list" class="lanes" aria-label="Bookmarks" hidden></ul>
+        <form id="bookmark-form" class="agent-create">
           <label for="bookmark-name">Bookmark name</label>
           <div class="search"><input id="bookmark-name" autocomplete="off" required maxlength="64"></div>
-          <div class="page-actions"><button id="bookmark-save" class="control control-solid" type="submit">Bookmark all lanes</button></div>
+          <footer class="dialog-actions"><button id="bookmark-save" class="control control-solid" type="submit">Bookmark all lanes</button></footer>
         </form>
-        <p id="bookmarks-status" class="metadata" role="status"></p>
-        <ul id="bookmark-list" class="lanes" aria-label="Bookmarks"></ul>
-        <form id="bookmark-confirm" class="page-actions" hidden>
+        <form id="bookmark-confirm" class="dialog-actions" hidden>
           <button id="bookmark-cancel" class="control" type="button">Cancel</button>
           <button id="bookmark-resume" class="control control-solid" type="submit">Resume bookmark</button>
         </form>
       </div>
     </dialog>
-    <dialog id="alerts" class="alerts-dialog" aria-labelledby="alerts-title">
-      <div class="alerts-content">
-        <header class="alerts-header">
+    <dialog id="alerts" class="workspace-dialog" aria-labelledby="alerts-title">
+      <div class="dialog-content">
+        <header class="dialog-header">
           <h2 id="alerts-title">Agent alerts</h2>
           <form method="dialog">
-            <button type="submit" class="control control-icon" aria-label="Close alerts" autofocus>×</button>
+            <button type="submit" class="control control-icon control-quiet" aria-label="Close alerts" autofocus>×</button>
           </form>
         </header>
         <p id="notification-state" class="metadata" role="status">Checking this device…</p>
-        <div class="alerts-actions">
-          <button id="notification-toggle" class="control" type="button" disabled>Enable alerts</button>
-          <button id="notification-test" class="control" type="button" disabled>Send test alert</button>
-        </div>
         <label id="notification-completion-option" class="alert-option" hidden>
           <input id="notification-completion" type="checkbox" aria-labelledby="notification-completion-label"
             aria-describedby="notification-completion-hint" disabled>
@@ -246,7 +248,11 @@
             <span class="metadata" id="notification-completion-hint">Alert when a favorite lane has a new unread result.</span>
           </span>
         </label>
-        <p id="notification-status" class="metadata notification-status" role="status"></p>
+        <p id="notification-status" class="metadata" role="status"></p>
+        <footer class="dialog-actions">
+          <button id="notification-test" class="control control-quiet" type="button" disabled>Send test alert</button>
+          <button id="notification-toggle" class="control control-solid" type="button" disabled>Enable alerts</button>
+        </footer>
       </div>
     </dialog>
     <dialog id="terminal" class="terminal" aria-labelledby="terminal-title">
@@ -272,7 +278,7 @@
           <div class="terminal-header-actions">
             <details class="terminal-display" id="terminal-display">
               <summary class="control" aria-keyshortcuts="Alt+Shift+V" title="Terminal view (Alt+Shift+V)">View</summary>
-              <div class="terminal-menu">
+              <div class="terminal-menu" id="terminal-view-menu">
                 <fieldset class="terminal-text-size">
                   <legend>Text size</legend>
                   <button class="control" id="terminal-smaller" type="button" aria-label="Smaller terminal text">A−</button>
@@ -293,7 +299,7 @@
             </details>
           <form method="dialog">
             <button
-              class="control control-icon"
+              class="control control-icon control-quiet"
               id="terminal-close"
               type="submit"
               autofocus
@@ -306,8 +312,8 @@
           </form>
           </div>
         </header>
-        <div class="terminal-tools">
-          <div class="ui-update" data-ui-update hidden>
+        <div class="terminal-tools" id="terminal-tools">
+          <div class="ui-update" id="terminal-update" data-ui-update hidden>
             <p role="status"></p>
             <button class="control control-primary" type="button">Reload Pitwall</button>
           </div>
@@ -362,7 +368,7 @@
       </div>
     </dialog>
     <dialog id="launch" aria-labelledby="launch-title">
-      <header class="launch-header">
+      <header class="dialog-header launch-header">
           <h2 id="launch-title" tabindex="-1">New agent</h2>
           <form method="dialog">
             <button type="submit" class="control control-icon control-quiet" aria-label="Close new agent"><span aria-hidden="true">×</span></button>
@@ -390,18 +396,18 @@
             <p id="launch-status" role="status"></p>
           </div>
         </div>
-        <footer class="launch-actions">
+        <footer class="dialog-actions launch-actions">
           <button type="button" class="control control-quiet" id="launch-clear" hidden>Clear check</button>
           <button type="submit" class="control control-solid" id="launch-submit" disabled>Start agent</button>
         </footer>
       </form>
     </dialog>
-    <dialog id="new-agent" class="alerts-dialog" aria-labelledby="new-agent-title">
-      <div class="alerts-content">
-        <header class="alerts-header">
+    <dialog id="new-agent" class="workspace-dialog" aria-labelledby="new-agent-title">
+      <div class="dialog-content">
+        <header class="dialog-header">
           <h2 id="new-agent-title">New agent</h2>
           <form method="dialog">
-            <button type="submit" class="control control-icon" aria-label="Close new agent" autofocus>×</button>
+            <button type="submit" class="control control-icon control-quiet" aria-label="Close new agent" autofocus>×</button>
           </form>
         </header>
         <p class="metadata">Start in the same folder and workspace as <strong id="new-agent-target"></strong>.</p>
@@ -412,19 +418,19 @@
             <span class="chevron" aria-hidden="true"></span>
           </div>
           <p class="metadata" id="new-agent-status" role="status"></p>
-          <footer class="terminal-compose-actions">
+          <footer class="dialog-actions">
             <button type="button" class="control control-quiet" id="new-agent-dismiss" hidden>Clear check</button>
             <button type="submit" class="control control-solid" disabled>Start agent</button>
           </footer>
         </form>
       </div>
     </dialog>
-    <dialog id="lane-switcher" class="alerts-dialog" aria-labelledby="lane-switcher-title">
-      <div class="alerts-content">
-        <header class="alerts-header">
+    <dialog id="lane-switcher" class="workspace-dialog" aria-labelledby="lane-switcher-title">
+      <div class="dialog-content">
+        <header class="dialog-header">
           <h2 id="lane-switcher-title">Switch lane</h2>
           <form method="dialog">
-            <button type="submit" class="control control-icon" aria-label="Close lane switcher">×</button>
+            <button type="submit" class="control control-icon control-quiet" aria-label="Close lane switcher">×</button>
           </form>
         </header>
         <search>
@@ -438,25 +444,29 @@
         <ul class="lane-switch-options" id="lane-switch-options" aria-label="Available terminals"></ul>
       </div>
     </dialog>
-    <dialog id="terminal-compose" class="terminal-compose" aria-labelledby="terminal-compose-title">
-      <form id="terminal-compose-form">
-        <h2 id="terminal-compose-title">Reply</h2>
+    <dialog id="terminal-compose" class="workspace-dialog terminal-compose" aria-labelledby="terminal-compose-title">
+      <form id="terminal-compose-form" class="dialog-content">
+        <header class="dialog-header">
+          <div>
+            <h2 id="terminal-compose-title">Reply</h2>
+            <p id="terminal-compose-target" class="lane-meta"></p>
+          </div>
+          <button id="terminal-compose-close" class="control control-icon control-quiet" type="button" aria-label="Close reply">×</button>
+        </header>
         <div class="ui-update" data-ui-update hidden>
           <p role="status"></p>
           <button class="control control-primary" type="button">Reload Pitwall</button>
         </div>
-        <p id="terminal-compose-target" class="metadata"></p>
         <label class="sr-only" for="terminal-compose-text">Text to insert</label>
         <textarea id="terminal-compose-text" rows="5" maxlength="4096" autocomplete="off" autocapitalize="sentences" spellcheck="true"
           aria-describedby="terminal-compose-hint terminal-compose-status" placeholder="Follow-up or command" autofocus></textarea>
         <p id="terminal-compose-hint" class="metadata">Type or use the mic on your device keyboard. Review the text and press Enter in the terminal to send it.</p>
         <p id="terminal-compose-status" class="metadata" role="status"></p>
-        <div class="terminal-compose-actions">
+        <div class="dialog-actions">
           <button id="terminal-compose-recover" class="control control-quiet" type="button" hidden>Recover older draft</button>
           <button id="terminal-compose-checked" class="control control-quiet" type="button" hidden>I checked the terminal</button>
-          <button id="terminal-compose-close" class="control control-quiet" type="button">Close</button>
           <button id="terminal-compose-check-delivery" class="control control-primary" type="button" hidden>Check insertion</button>
-          <button id="terminal-compose-insert" class="control control-primary" type="submit" disabled>Insert text</button>
+          <button id="terminal-compose-insert" class="control control-solid" type="submit" disabled>Insert text</button>
         </div>
       </form>
     </dialog>

@@ -44,6 +44,7 @@ function controls() {
   completion.disabled = busy || !allowed || !device?.registered;
   completionOption.hidden = !device?.registered;
   toggle.textContent = device?.registered ? 'Disable alerts' : 'Enable alerts';
+  toggle.classList.toggle('control-solid', !device?.registered);
 }
 
 function show(value) {
