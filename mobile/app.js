@@ -1373,13 +1373,17 @@ function placeTerminalActions() {
   const activity = byId('terminal-request');
   const keyboard = terminal.hasAttribute('data-keyboard-open');
   const compactActivity = keyboard && terminalLane?.state !== 'asking';
+  if ((tools.parentElement === menu) !== keyboard) {
+    if (keyboard) menu.prepend(tools);
+    else terminal.querySelector('.terminal-header').after(tools);
+  }
   if ((update.parentElement === menu) !== keyboard) {
     if (keyboard) menu.prepend(update);
     else tools.prepend(update);
   }
   if ((activity.parentElement === menu) !== compactActivity) {
     if (compactActivity) update.after(activity);
-    else tools.after(activity);
+    else terminal.querySelector('.terminal-findbar').before(activity);
   }
 }
 

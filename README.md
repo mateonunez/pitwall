@@ -102,7 +102,7 @@ Run the same `pitwall mobile` command with **--check** to verify the selected tm
 
 In Safari, use **Add to Home Screen** to open Pitwall as a web app. With `--control`, opening a lane starts in interactive mode. Tap **Keyboard** to type on iPhone, or use **Esc**, **Tab**, **Ctrl**, the arrows and **Enter**. A hardware keyboard uses the device's layout. Press **Shift-Esc** to close the terminal. Use **Read only** to keep watching the output, or **Enable input** to resume typing. Returning to a hidden page opens the read-only view, and the lane keeps running on the Mac.
 
-While the on-screen keyboard is open, the special keys share one horizontally scrollable row. Pitwall keeps pending questions above the output and moves **Mark as read** and the update notice to **View** when they are available. Close the keyboard to bring those controls back above the terminal.
+While the on-screen keyboard is open, the special keys share one horizontally scrollable row. Pitwall keeps pending questions in a scrollable strip above the output and moves terminal controls, **Mark as read**, and the update notice into **View**. Close the keyboard to bring those controls back above the terminal.
 
 When the Mac serves a newer web build, **Update available** appears in the open app. Choose **Reload Pitwall** to load the new build while keeping your reply drafts. If the keyboard is open, find the action under **View**. An open lane returns in read-only mode.
 

@@ -1901,15 +1901,33 @@ body:has(#launch[open]) {
   .terminal[data-keyboard-open] .terminal-keys [data-key="keyboard"] {
     display: none;
   }
+  .terminal[data-keyboard-open] .terminal-header {
+    padding-block: env(safe-area-inset-top) 0;
+  }
   .terminal[data-keyboard-open] .terminal-tools {
-    padding-block: 0;
+    display: grid;
+    gap: 0.2rem;
+    padding: 0;
+  }
+  .terminal[data-keyboard-open] .terminal-tools .connection {
+    padding-inline: var(--control-padding);
+  }
+  .terminal[data-keyboard-open] .terminal-request {
+    padding-block: 0.18rem;
+  }
+  .terminal[data-keyboard-open] .terminal-request-copy {
+    max-block-size: var(--control);
+    overflow-y: auto;
   }
   .terminal[data-keyboard-open] .terminal-keys:not([hidden]) {
     display: flex;
-    padding: 0.2rem 0.5rem;
+    padding: 0 0.5rem;
   }
   .terminal[data-keyboard-open] .terminal-keys .control {
     min-inline-size: var(--control);
+  }
+  .terminal[data-keyboard-open] :is(.terminal-interactive, .terminal-output) {
+    padding-block: 0;
   }
   .terminal-compose {
     inset-block-start: max(0.5rem, env(safe-area-inset-top));
