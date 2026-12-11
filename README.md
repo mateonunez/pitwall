@@ -67,6 +67,10 @@ After setting up Pitwall in tmux, run `pitwall island` from the tmux server you 
 
 ### Use Pitwall on mobile
 
+[Watch the mobile walkthrough (MP4)](preview/pitwall-mobile.mp4). It follows a request from the workspace to the terminal, then opens a result and its diff. The walkthrough uses an isolated workspace with synthetic data.
+
+<a href="preview/pitwall-mobile.mp4"><img src="preview/pitwall-mobile.png" alt="Pitwall’s mobile workspace with example agent lanes and their status." width="320"></a>
+
 Run the mobile view from the tmux server that holds your agents. It uses Python 3 and shows live lane names, agents and states across the server by default. Use `--workspace` to select one tmux workspace, or `--root` to follow projects when Automanaged moves their lanes between workspaces.
 
 ```sh
@@ -80,6 +84,8 @@ Search by lane, agent, workspace or state. Press `/` to focus search or open **N
 Use **Favorites** to focus on starred lanes. With `--control`, expand a lane’s details and use **Favorite**, or use **View → Favorite lane** in its terminal. Favorites are shared between the web dashboard, the tmux dashboard and Island.
 
 Use the workspace selector to focus on one project while keeping your state filter. Automanaged lanes stay under their original workspace in this selector. From search, use the arrows, **Ctrl-J / Ctrl-K** on QWERTY or **Ctrl-N / Ctrl-E** on Colemak to focus lanes. **Enter** opens the focused terminal.
+
+On a phone, open **More workspace actions** (`⋯`) for **Saved agents**, **Bookmarks**, and **Usage** when available. **Review** and **New agent** stay in the workspace header.
 
 The lane list and read-only terminal use live streams with snapshot polling as a fallback. When their contents stay unchanged, the streams send small heartbeats so the browser can detect a silent connection. **Polling** means the page is fetching snapshots while it reconnects, including when all live stream slots are in use. **Offline** keeps the last snapshot visible. Interactive input requires a live terminal stream. If essential page files fail to load, use **Reload Pitwall** in the header.
 
@@ -96,7 +102,9 @@ Run the same `pitwall mobile` command with **--check** to verify the selected tm
 
 In Safari, use **Add to Home Screen** to open Pitwall as a web app. With `--control`, opening a lane starts in interactive mode. Tap **Keyboard** to type on iPhone, or use **Esc**, **Tab**, **Ctrl**, the arrows and **Enter**. A hardware keyboard uses the device's layout. Press **Shift-Esc** to close the terminal. Use **Read only** to keep watching the output, or **Enable input** to resume typing. Returning to a hidden page opens the read-only view, and the lane keeps running on the Mac.
 
-When the Mac serves a newer web build, **Update available** appears in the open app. Choose **Reload Pitwall** to load the new build while keeping your reply drafts. An open lane returns in read-only mode.
+While the on-screen keyboard is open, the special keys share one horizontally scrollable row. Pitwall keeps pending questions in a scrollable strip above the output and moves terminal controls, **Mark as read**, and the update notice into **View**. Close the keyboard to bring those controls back above the terminal.
+
+When the Mac serves a newer web build, **Update available** appears in the open app. Choose **Reload Pitwall** to load the new build while keeping your reply drafts. If the keyboard is open, find the action under **View**. An open lane returns in read-only mode.
 
 One browser can type into a lane at a time. If another browser has control, Pitwall opens the read-only view. **Take over** moves input to this browser and leaves the previous browser in read-only mode.
 

@@ -2,6 +2,8 @@
 
 This Expo client lists the lanes from the private Pitwall server on your Mac. It opens the shared web terminal in an iOS WebView. Enable control on the Mac to type into the selected lane. The native app uses the same server and Tailscale access as Safari.
 
+[Watch the mobile web walkthrough](../../preview/pitwall-mobile.mp4) for a request, a terminal reply and a review. The video uses synthetic data.
+
 If the Mac stops responding, the app keeps the last lane list visible while it retries. Returning to the app checks the workspace immediately.
 
 Tap **New agent** to search the Mac's available projects and agents. After the agent checks in, **Open terminal** opens its output. An optional first prompt is available in **Reply**.

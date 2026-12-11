@@ -145,18 +145,22 @@ function Dashboard() {
                       accessibilityRole="button"
                       accessibilityLabel={title}
                       onPress={() => showScreen({ view })}
-                      style={({ pressed }) => [styles.action, {
-                        borderColor: 'transparent',
-                        backgroundColor: view === 'review'
-                          ? pressed ? theme.surfaceHover : theme.brandSoft
-                          : view === 'launch'
-                          ? pressed ? theme.brandHover : theme.brand
-                          : pressed ? theme.surfaceHover : 'transparent',
-                      }]}
+                      style={styles.action}
                     >
-                      <Text style={[styles.actionText, { color: view === 'launch' ? theme.brandInk : view === 'review' ? theme.brandText : theme.muted }]}>
-                        {view === 'launch' ? '+ ' : ''}{title}
-                      </Text>
+                      {({ pressed }) => (
+                        <View style={[styles.actionFace, {
+                          opacity: view === 'launch' && pressed ? 0.88 : 1,
+                          backgroundColor: view === 'launch' ? theme.foreground
+                            : view === 'review' || pressed ? theme.surfaceHover : 'transparent',
+                          borderColor: view === 'review' ? theme.border : 'transparent',
+                        }]}>
+                          <Text style={[styles.actionText, {
+                            color: view === 'launch' ? theme.background : view === 'review' ? theme.foreground : theme.muted,
+                          }]}>
+                            {view === 'launch' ? '+ ' : ''}{title}
+                          </Text>
+                        </View>
+                      )}
                     </Pressable>
                   ))}
                 </View>
@@ -203,12 +207,16 @@ function Dashboard() {
                         accessibilityRole="button"
                         accessibilityState={{ selected }}
                         onPress={() => setFilter(value)}
-                        style={({ pressed }) => [styles.filter, {
-                          backgroundColor: selected ? theme.brandSoft : pressed ? theme.surface : 'transparent',
-                          borderColor: selected ? theme.border : 'transparent',
-                        }]}
+                        style={styles.action}
                       >
-                        <Text style={[styles.actionText, styles.filterLabel, { color: selected ? theme.brandText : theme.muted }]}>{name}</Text>
+                        {({ pressed }) => (
+                          <View style={[styles.actionFace, styles.filterFace, {
+                            backgroundColor: selected || pressed ? theme.surfaceHover : 'transparent',
+                            borderColor: selected ? theme.border : 'transparent',
+                          }]}>
+                            <Text style={[styles.actionText, styles.filterLabel, { color: selected ? theme.foreground : theme.muted }]}>{name}</Text>
+                          </View>
+                        )}
                       </Pressable>
                     );
                   })}
@@ -279,11 +287,12 @@ const styles = StyleSheet.create({
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 },
   title: { flexGrow: 1, minWidth: '60%', maxWidth: '100%', fontSize: 34, fontWeight: '700', letterSpacing: -1 },
-  action: {
-    justifyContent: 'center', maxWidth: '100%', minHeight: metrics.control, paddingHorizontal: metrics.controlPadding,
-    borderWidth: 1, borderRadius: metrics.radiusSm,
+  action: { justifyContent: 'center', maxWidth: '100%', minWidth: metrics.control, minHeight: metrics.control },
+  actionFace: {
+    justifyContent: 'center', alignItems: 'center', minHeight: metrics.button, paddingHorizontal: metrics.controlPadding,
+    borderWidth: 1, borderRadius: metrics.buttonRadius,
   },
-  actionText: { fontSize: 14, fontWeight: '600' },
+  actionText: { fontSize: 14, fontWeight: '500' },
   connection: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   connectionLabel: { flexShrink: 1 },
   signal: { width: metrics.signal, height: metrics.signal, borderRadius: metrics.signal / 2 },
@@ -293,11 +302,8 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderRadius: metrics.radiusSm, fontSize: 16,
   },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  filter: {
-    justifyContent: 'center', maxWidth: '100%', minWidth: metrics.control, minHeight: metrics.control, paddingHorizontal: 9,
-    borderWidth: 1, borderRadius: metrics.radiusSm,
-  },
-  filterLabel: { textAlign: 'center' },
+  filterFace: { minHeight: metrics.buttonSmall, paddingHorizontal: 10 },
+  filterLabel: { textAlign: 'center', fontSize: 13 },
   section: { marginTop: 16, marginBottom: 6, textTransform: 'uppercase', fontWeight: '600' },
   lane: {
     flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 58, paddingHorizontal: 12, paddingVertical: 9,
