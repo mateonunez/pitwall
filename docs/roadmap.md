@@ -4,8 +4,8 @@ Where pitwall goes next, and the rules it keeps on the way.
 
 ## The rules
 
-1. **One job.** See and steer coding agents in tmux. Worktrees belong to a worktree manager, diffs to a diff viewer, the record of what happened to a timeline. pitwall composes them; it does not grow into them.
-2. **Free when nothing moves.** Agents push their state; tmux options are the database; format strings render it. No daemon, no polling, no model. The spinner ticker is the only loop, and it runs only while a lane works.
+1. **One job.** See and steer coding agents. Worktrees, diffs and publishing use their existing tools. tmux owns terminal sessions and its local interface.
+2. **Free when nothing moves.** Agents report transitions. The tmux status bar renders its cached pane options. Any persistent observer must earn its idle cost on a real integration.
 3. **Agents read it too.** Every view a person gets has a text form an agent can read in one call, with refs it can act on.
 4. **Your setup stays yours.** pitwall slips into the theme, the keys and the shell you already have. Colemak and vim navigation are first-class, not an afterthought.
 5. **Nothing risky by default.** pitwall never types into an agent's pane. Anything that would ships off and marked as an experiment.
@@ -32,7 +32,34 @@ Where pitwall goes next, and the rules it keeps on the way.
 
 - **Plugins.** `pitwall plugin add` takes an official plugin by name, a local folder or any git repo (shown, then installed after a yes). A plugin is one executable and a manifest: lane events, a dashboard view, a `pitwall` command, a piece of the status line ([docs/plugins.md](plugins.md)). OpenTimeline moved out of core to become the first, unchanged for its users.
 
-## Next
+## Core migration
+
+The [core contract](core-contract.md) and [target diagram](core-architecture.svg) describe the destination. Each phase has an acceptance check and updates the surfaces it ships.
+
+| Phase | Change | Acceptance and documentation |
+| --- | --- | --- |
+| **0 · Inventory contract** | Share the tmux display-state mapping between the CLI inventory and web. Keep compatibility reads and the Desktop presence experiment. | Verify duplicate panes, failed sources and unknown Desktop state. Publish the target diagram alongside the current architecture. |
+| **1 · Lifecycle outside tmux** | Follow one Codex session launched outside tmux through start, wait when observable, completion and reconnect. Keep scoped web exposure read-only for the pilot. Use the same session and turn identity in the CLI and web. | Run with the tmux socket absent. Test duplicate and late updates, source loss and reconciliation. Record the first CLI and web screenshots with a synthetic project. Decide whether this slice needs a persistent executable before extending its implementation. |
+| **2 · Shared views and review** | Migrate the web and iPhone workspace to the common read contract, then Island and the tmux dashboard. Reuse the current transport and preserve exact result acknowledgements. | Compare state, counts and review behavior across clients. Refresh README, Island and iPhone instructions alongside synthetic desktop, iPhone and notch captures. |
+| **3 · Actions and recovery** | Put capability checks and target validation behind the common contract. Move terminal control, bookmarks and restore one action at a time through the existing tmux and native adapters. | Verify pane reuse, stale requests, uncertain input and older bookmarks. Capture a synthetic session moving from request to review and recovery. |
+| **4 · Alternative terminal backend** | Evaluate one backend that can host and reattach an interactive terminal. Keep the core and its fixtures common. | Prove detached execution, reattach with output and input, resize, cleanup, and acceptable idle cost. Update installation docs and screenshots if the backend ships. |
+
+Keep sample projects and captured data synthetic. Update the current architecture diagram when a change reaches the supported runtime. Use the target diagram for the migration design.
+
+### Review in one draft PR
+
+The draft starts with the inventory contract. Each MVP leaves a usable slice and records its acceptance separately in that same PR.
+
+| Checkpoint | Evidence for ACK |
+| --- | --- |
+| **MVP 0 · Inventory and compatibility** | Portable state fixtures, the existing CLI and web integration suite, and the published architecture and contract. |
+| **MVP 1 · Independent Codex lifecycle** | A real session outside tmux, the same conversation and state in CLI and scoped web, recovery after source loss, and synthetic captures. Record the runtime and language decision here. |
+| **MVP 2 · Readers and review** | Matching state and counts across web, iPhone, Island and tmux. Verify a stale acknowledgement leaves the newer result unread. Refresh the corresponding docs and captures. |
+| **MVP 3 · Safe actions and recovery** | Reused-pane, expired-approval, uncertain-input and older-bookmark checks. Report the exact paths exercised and record any device acceptance still pending. |
+
+Keep the Notables and checkpoint evidence in the PR description. Each ACK identifies the tested commit, commands or CI run, result and remaining limits. Record runtime or device evidence separately from CI. Evaluate the alternative terminal backend after the shared contract has been proven on the current one.
+
+## Other work
 
 | Step | Ships | Done when |
 | --- | --- | --- |

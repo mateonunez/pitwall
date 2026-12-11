@@ -18,6 +18,8 @@ usage() {
 pitwall: see and steer coding agents from tmux
 
   pitwall ls [--json] [--workspace NAME] [--root DIR ...]  list lanes, optionally within one workspace and directory roots
+  pitwall sessions [--json]          list local agent sessions across available sources
+  pitwall desktop [--json | open ID]  find and open local Codex Desktop conversations on macOS
   pitwall peek @N [lines]   the last lines of a lane
   pitwall go @N             jump to a lane
   pitwall go --pane %N PID:START  jump from a desktop client to a pane on the observed server
@@ -479,7 +481,7 @@ cycle_workspace() {
 PLUGINS=${XDG_DATA_HOME:-$HOME/.local/share}/pitwall/plugins
 PINDEX=$STATE/plugins.tsv
 LANE_EVENTS='lane.state lane.urgent' # what plugins can listen to
-BUILTINS='ls peek go answer send seen next dash board stats features settings plan quota saved bookmark restore forget new done ws up move install doctor demo keys plugin plugins version help island mobile agents'
+BUILTINS='ls sessions desktop peek go answer send seen next dash board stats features settings plan quota saved bookmark restore forget new done ws up move install doctor demo keys plugin plugins version help island mobile agents'
 
 manifest() { # manifest <dir> → key <tab> value, plugin.toml's top level (tables, if any, are not read)
   awk '
@@ -1675,6 +1677,8 @@ cmd_demo() {
 
 case ${1:-} in
   ls) shift; feature_use lane-list; cmd_ls "$@" ;;
+  sessions) shift; exec python3 -I "$DIR/lib/pitwall_sessions.py" "$@" ;;
+  desktop) shift; exec python3 -I "$DIR/lib/pitwall_desktop.py" "$@" ;;
   peek) shift; cmd_peek "$@" ;;
   go) shift; cmd_go "$@" ;;
   answer) shift; cmd_answer "$@" ;;

@@ -456,6 +456,7 @@ if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
 python3 -I "$ROOT/test/bookmarks.py" || fail=1
 python3 -I "$ROOT/test/mobile.py" || fail=1
 python3 -I "$ROOT/test/dashboard-fetch.py" || fail=1
+python3 -I "$ROOT/test/sessions.py" || fail=1
 if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
   node "$ROOT/mobile/sync-design.mjs" --check || fail=1
   node --test "$ROOT/test/iphone-workspace.mjs" "$ROOT/test/mobile-design.mjs" "$ROOT/test/mobile-drafts.mjs" "$ROOT/test/mobile-receipts.mjs" || fail=1
@@ -599,7 +600,7 @@ eq "refused: a name that is not lowercase" "$(bad name Bad 'lowercase letters')"
 eq "refused: a run outside the plugin" "$(bad run ../x 'inside the plugin')" 1
 eq "refused: an event pitwall does not send" "$(bad events lane.nope 'no event called lane.nope')" 1
 eq "refused: a command pitwall has" "$(bad command ls "pitwall ls is pitwall's own")" 1
-for builtin in agents bookmark island; do
+for builtin in agents bookmark desktop island sessions; do
   eq "refused: a plugin claiming $builtin" "$(bad command "$builtin" "pitwall $builtin is pitwall's own")" 1
 done
 eq "refused: a newer pitwall than this one" "$(bad pitwall '>=99.0' 'needs pitwall >=99.0')" 1

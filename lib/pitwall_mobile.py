@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 # Isolated Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_launch import AGENTS, agent_choices, discover_agents
+from pitwall_tmux import lane_state, read_lanes
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,27 +125,6 @@ def usage_rows(output, now):
         if 0 <= percent <= 100 and (reset == 0 or reset > now):
             rows.append({"provider": PROVIDERS[provider], "window": window, "percent": percent, "reset": reset})
     return rows
-
-
-def read_lanes(workspace, roots, exact_roots, env):
-    args = [str(ROOT / "bin/pitwall"), "ls", "--json", "--agent-session"]
-    if workspace:
-        args.extend(("--workspace", workspace))
-    for root in roots:
-        args.extend(("--root", root))
-    for root in exact_roots:
-        args.extend(("--exact-root", root))
-    return json.loads(read_command(args, dict(env, PITWALL_LS_PINNED_ROOTS="1")))
-
-
-def lane_state(row):
-    if row["state"] == "done" and row["failed"]:
-        return "failed"
-    if row["draft"]:
-        return "draft"
-    if row["state"] == "idle" and row["monitoring"]:
-        return "monitoring"
-    return row["state"]
 
 
 def terminal_target(row):

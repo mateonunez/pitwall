@@ -1,0 +1,81 @@
+"""Local agent inventory. Keep runtime actions on their owning source."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+# Isolated Python omits the script directory from its import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pitwall_desktop import desktop_threads
+from pitwall_tmux import lane_state, read_lanes
+
+
+def inventory(env):
+    sources = {"tmux": "unavailable", "codex-desktop": "unsupported"}
+    sessions = []
+    try:
+        panes = {}
+        rows = read_lanes("", (), (), dict(env, PITWALL_FEATURE_USAGE="off"))
+        if not isinstance(rows, list):
+            raise ValueError("tmux lane list is unavailable")
+        for lane in rows:
+            if lane["state"] == "gone" or not lane["harness"]:
+                continue
+            lane_id = f"{lane['server']}/{lane['id']}"
+            panes.setdefault(lane_id, {
+                "source": "tmux",
+                "id": lane_id,
+                "agent": lane["harness"],
+                "name": lane["window"],
+                "conversation": lane["agent_session"] or None,
+                "state": lane_state(lane),
+            })
+        sessions.extend(panes.values())
+        sources["tmux"] = "available"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        pass
+
+    if sys.platform == "darwin":
+        sources["codex-desktop"] = "unavailable"
+        try:
+            home = Path(env.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+            sessions.extend({
+                "source": "codex-desktop",
+                "id": thread["id"],
+                "agent": "codex",
+                "name": thread["title"],
+                "conversation": thread["id"],
+                "state": None,
+            } for thread in desktop_threads(home))
+            sources["codex-desktop"] = "available"
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            pass
+    return {"sources": sources, "sessions": sessions}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="pitwall sessions")
+    parser.add_argument("--json", action="store_true", help="print the inventory as JSON")
+    args = parser.parse_args(argv)
+    snapshot = inventory(os.environ)
+    if args.json:
+        print(json.dumps(snapshot))
+    else:
+        for session in snapshot["sessions"]:
+            name = session["name"] or session["id"]
+            label = "".join(char for char in name if char.isprintable())
+            agent = "".join(char for char in session["agent"] if char.isprintable())
+            print(f"{session['source']:14} {agent:9} {session['state'] or '—':8} {label}")
+        if not snapshot["sessions"] and "available" in snapshot["sources"].values():
+            print("No agent sessions found.")
+        for source, status in snapshot["sources"].items():
+            if status == "unavailable":
+                print(f"pitwall: {source} inventory unavailable.", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

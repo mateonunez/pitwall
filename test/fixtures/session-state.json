@@ -1,0 +1,7 @@
+[
+  { "lane": { "state": "done", "failed": true }, "displayState": "failed" },
+  { "lane": { "state": "idle", "draft": true }, "displayState": "draft" },
+  { "lane": { "state": "idle", "monitoring": true }, "displayState": "monitoring" },
+  { "lane": { "state": "asking", "monitoring": true }, "displayState": "asking" },
+  { "lane": { "state": "working", "monitoring": true }, "displayState": "working" }
+]

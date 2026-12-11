@@ -65,6 +65,14 @@ Then add `run-shell ~/.tmux/plugins/pitwall/pitwall.tmux` to your tmux config, r
 
 After setting up Pitwall in tmux, run `pitwall island` from the tmux server you want to use. The first launch builds the native app with Swift 6 or newer. Click the notch to open it. On a display without a notch, click the capsule below the menu bar. [Install, configure and troubleshoot Island](macos/README.md).
 
+### Find local agent sessions
+
+Run `pitwall sessions` to see the local agent inventory, from tmux and, on macOS, ChatGPT Desktop. The inventory works outside tmux. With `--json`, each source reports whether it is available, unavailable or unsupported. Each item has a source-local ID, an agent, an optional name and conversation ID, and a live state when the source provides it. See the [core contract](docs/core-contract.md#session-inventory) for field and state semantics.
+
+On macOS, `pitwall desktop` lists conversations held by the local server bundled with ChatGPT Desktop. Choose an ID and run `pitwall desktop open ID` to open it in the app. Use `pitwall desktop --json` for the Desktop list alone.
+
+This experiment uses the Desktop process's open writer-lock files. Desktop can hold a conversation while it is idle or while another chat is selected. The list includes titles when they are available in the local Codex index. It reads no transcripts and reports no turn or approval state.
+
 ### Use Pitwall on mobile
 
 [Watch the mobile walkthrough (MP4)](preview/pitwall-mobile.mp4). It follows a request from the workspace to the terminal, then opens a result and its diff. The walkthrough uses an isolated workspace with synthetic data.
@@ -471,6 +479,8 @@ Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall se
 - **Two Hermes sessions in one folder.** I use the session associated with each terminal to tell them apart. If the match is ambiguous, the lanes keep their previous state.
 
 ## How it fits together
+
+The diagram below shows the current tmux-backed workspace. The [target architecture](docs/core-architecture.svg) and [migration plan](docs/roadmap.md#core-migration) describe how session state moves into the core.
 
 ![Pitwall architecture showing the shared tmux workspace, the native macOS Island, and the optional web service behind private Tailscale Serve.](docs/architecture.svg)
 

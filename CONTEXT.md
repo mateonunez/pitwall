@@ -2,6 +2,7 @@
 
 The words pitwall uses, and only those.
 
+- **Agent session**: a conversation observed by a local runtime. The session inventory identifies each observation by its source and source-local ID. A conversation may appear through more than one source. Use its agent and conversation ID to correlate those observations when both are known.
 - **Lane**: one tmux pane that runs one agent, usually in one worktree. A window can hold several lanes; it shows the most urgent one. A lane is named after its window, plus `.N` when the window has more than one pane.
 - **State**: what a lane is doing now. Exactly one of:
   - `working`: the agent is thinking or running a tool, or a subagent it started in the background still is (a background shell does not count).
