@@ -42,15 +42,22 @@ struct Lane: Decodable, Equatable, Identifiable {
     var origin: String?
     var server: String?
     var agentSession: String?
+    var displayState: String?
+    var unread: Bool?
+    var actionTarget: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, state, session, window, harness, task, monitoring, failed, favorite, urgent, folder
         case labels, question, choices, draft, tab, origin, server
         case agentSession = "agent_session"
+        case displayState = "display_state"
+        case unread
+        case actionTarget = "action_target"
     }
 
     var project: String { origin.flatMap { $0.isEmpty ? nil : $0 } ?? session }
-    var isUnread: Bool { state == "done" }
+    var isUnread: Bool { unread ?? (state == "done") }
+    var needsAttention: Bool { status == .needsYou || (status == .failed && isUnread) }
 
     var statusTitle: String? {
         switch status {
@@ -61,16 +68,26 @@ struct Lane: Decodable, Equatable, Identifiable {
     }
 
     var status: Status? {
-        switch state {
+        switch displayState ?? legacyDisplayState {
         case "asking": .needsYou
         case "working": .working
-        case "gone": nil
-        case _ where failed == true: .failed
-        case _ where monitoring == true: .monitoring
-        case _ where draft == true: .draft
+        case "failed": .failed
+        case "monitoring": .monitoring
+        case "draft": .draft
         case "done": .done
         case "idle": .idle
         default: nil
+        }
+    }
+
+    private var legacyDisplayState: String {
+        // An older CLI may still be installed next to this Island build.
+        switch state {
+        case "asking", "working", "gone": state
+        case _ where failed == true: "failed"
+        case _ where monitoring == true: "monitoring"
+        case _ where draft == true: "draft"
+        default: state
         }
     }
 
@@ -257,7 +274,7 @@ struct PitwallSnapshot: Equatable {
     }
 
     var attention: Int {
-        distinctLanes.count { $0.status == .needsYou || ($0.status == .failed && $0.state == "done") }
+        distinctLanes.count(where: \.needsAttention)
     }
     var active: Int { distinctLanes.count { $0.status == .working || $0.status == .monitoring } }
 
@@ -331,7 +348,8 @@ struct PitwallSnapshot: Equatable {
 
     static func jump(to item: WorkspaceItem?, on server: String, pitwall: String, environment: [String: String]) throws -> Int32 {
         let target = item.map { [$0.lane == nil ? "--tab" : "--pane", $0.id] } ?? ["--next"]
-        let output = try IslandCommand.run(pitwall, ["go"] + target + [server], environment, includeErrors: true)
+        let binding = item?.lane?.actionTarget.map { [$0] } ?? []
+        let output = try IslandCommand.run(pitwall, ["go"] + target + [server] + binding, environment, includeErrors: true)
         let text = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard output.status == 0, let pid = Int32(text), pid > 0 else {
             throw JumpError(message: text.isEmpty ? "The selection could not be opened." : text)

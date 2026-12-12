@@ -2,6 +2,7 @@ import { laneAction } from './controls.js';
 import { element, laneKey, laneLabel, laneRow, laneStateLabel, timeLabel, usageCards } from './components.js';
 import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup } from './design.mjs';
 import {
+  controlledRequest,
   controlling,
   embeddedTerminal as embedded,
   interruptedInputNotice,
@@ -74,6 +75,7 @@ const embeddedRecovery = query.get('view') === 'recovery' && Boolean(window.Reac
 const embeddedLaunch = query.get('view') === 'launch' && Boolean(window.ReactNativeWebView);
 const embeddedReview = query.get('view') === 'review' && Boolean(window.ReactNativeWebView);
 let requestedLane = query.get('lane');
+const requestedConversation = query.get('conversation');
 const alertRequest = query.get('request');
 const alertReview = query.get('review');
 const attentionLink = alertRequest !== null || (query.get('filter') === 'attention' && !query.has('mode'));
@@ -91,6 +93,7 @@ let workspaceFrame = 0;
 let checkedAt;
 let terminalEvents;
 let terminalLane;
+const requestChangedNotice = 'Request changed · Enable input to continue';
 let terminalNotice = '';
 let requestFlow = false;
 let reviewJob;
@@ -103,7 +106,7 @@ const openProjectLaunch = projectLaunch(receipts, {
   embedded: embeddedLaunch,
   async openTerminal({ terminal: target, conversation }, commit) {
     if (embeddedLaunch) {
-      if (commit()) window.ReactNativeWebView.postMessage(`open-launch-terminal:${target}`);
+      if (commit()) window.ReactNativeWebView.postMessage(`open-launch-terminal:${target}:${conversation ?? ''}`);
       return;
     }
     await refresh();
@@ -114,7 +117,7 @@ const openProjectLaunch = projectLaunch(receipts, {
 });
 const review = reviewQueue({
   openTerminal(lane) {
-    if (embeddedReview) window.ReactNativeWebView.postMessage(`open-review-terminal:${lane.terminal}`);
+    if (embeddedReview) window.ReactNativeWebView.postMessage(`open-review-terminal:${lane.terminal}:${lane.conversation ?? ''}`);
     else openTerminal(lane, { preview: true });
   },
   embedded: embeddedReview,
@@ -237,8 +240,8 @@ function displayLanes() {
     : latest.lanes;
   const matches = findLanes(workspace, laneSearch.value, filter);
   let visible = 0;
-  for (const [name, { states }] of Object.entries(laneGroups)) {
-    const lanes = lanesInGroup(matches, states);
+  for (const name of Object.keys(laneGroups)) {
+    const lanes = lanesInGroup(matches, name, filter);
     visible += lanes.length;
     byId(`${name}-section`).hidden = !lanes.length;
     replaceText(byId(`${name}-count`), String(lanes.length));
@@ -303,7 +306,7 @@ async function setFavorite(lane) {
   displayLanes();
   showTerminalHeading();
   try {
-    const response = await laneAction('favorite', { lane: lane.terminal, favorite: !lane.favorite });
+    const response = await laneAction('favorite', { lane: lane.terminal, conversation: lane.conversation ?? '', favorite: !lane.favorite });
     if (!response.ok) throw new Error('Favorite unavailable');
     await refresh();
   } catch {
@@ -395,6 +398,15 @@ function display(snapshot, fresh = false) {
       clearHistory();
       selectTerminalDraft(activeLane.terminal, activeLane.conversation);
     }
+    const request = controlledRequest();
+    const waitingForAnswer = activeLane.state === 'asking';
+    if (request && (!waitingForAnswer || activeLane.request !== request)) {
+      previewTerminal(interruptedInputNotice() || (waitingForAnswer ? requestChangedNotice : ''));
+    } else if (!waitingForAnswer && terminalNotice === requestChangedNotice) {
+      terminalEvents?.close();
+      terminalEvents = undefined;
+      previewTerminal('');
+    }
     requestFlow ||= activeLane.state === 'asking';
   }
   showTerminalHeading();
@@ -410,11 +422,12 @@ function display(snapshot, fresh = false) {
     showSwitchOptions();
     if (terminal.open) showTerminalLanes();
   }
-  const linkedLane = requestedLane && snapshot.lanes.find((item) => item.terminal === requestedLane);
+  const linkedLane = requestedLane && snapshot.lanes.find((item) =>
+    item.terminal === requestedLane && (requestedConversation === null || (item.conversation ?? '') === requestedConversation));
   if (requestedLane && (fresh || (linkedLane && !alertLink))) {
     const lane = linkedLane;
     requestedLane = null;
-    if (alertReview !== null && (lane?.state !== 'done' || lane.review !== alertReview)) {
+    if (alertReview !== null && (!lane?.unread || lane.state === 'failed' || lane.review !== alertReview)) {
       clearTerminalLink();
       replaceText(byId('lane-action-status'), 'This unread result is no longer available.');
     } else if (attentionLink && (lane?.state !== 'asking' || (alertRequest && lane.request !== alertRequest))) {
@@ -551,7 +564,7 @@ function connect() {
 function connectTerminal() {
   if (!terminal.open || !terminalLane || document.hidden || !navigator.onLine || terminalEvents || controlling())
     return;
-  const lane = encodeURIComponent(terminalLane.terminal);
+  const previewTarget = new URLSearchParams({ lane: terminalLane.terminal, conversation: terminalLane.conversation ?? '' });
   const abort = new AbortController();
   let stream;
   let retryStreamAt = -Infinity;
@@ -588,7 +601,7 @@ function connectTerminal() {
     polling = true;
     const before = liveFrames;
     try {
-      const response = await fetch(`/api/terminal/preview?lane=${lane}`, {
+      const response = await fetch(`/api/terminal/preview?${previewTarget}`, {
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]),
       });
       if (!response.ok) throw new Error('Terminal preview unavailable');
@@ -615,7 +628,7 @@ function connectTerminal() {
   }
   function openStream() {
     stream?.close();
-    const source = new EventSource(`/api/terminal?lane=${lane}&heartbeat=1`);
+    const source = new EventSource(`/api/terminal?${previewTarget}&heartbeat=1`);
     stream = source;
     retryStreamAt = performance.now() + 8000;
     const isCurrent = () => terminalEvents === connection && stream === source;
@@ -753,6 +766,7 @@ async function refresh({ recent = false } = {}) {
       const detail = {
         'tmux-unavailable': 'tmux unavailable',
         'pitwall-not-loaded': 'Pitwall not loaded in tmux',
+        'codex-unavailable': 'Codex App Server unavailable',
       }[workspaceStatus];
       if (!workspaceStreamIsFresh()) status('offline', detail);
       return;
@@ -783,6 +797,7 @@ function privateTerminalLink(lane, base = location.origin) {
   link.searchParams.delete('request');
   link.searchParams.delete('review');
   link.searchParams.set('lane', lane.terminal);
+  link.searchParams.set('conversation', lane.conversation ?? '');
   link.searchParams.set('mode', 'preview');
   return link.href;
 }
@@ -802,6 +817,7 @@ for (const notice of uiUpdates) {
 function clearTerminalLink() {
   const url = new URL(location.href);
   url.searchParams.delete('lane');
+  url.searchParams.delete('conversation');
   url.searchParams.delete('mode');
   url.searchParams.delete('request');
   url.searchParams.delete('review');
@@ -906,8 +922,8 @@ function recoveryRow(target, lane, pending, isCurrent) {
         if (progress.state === 'ready') {
           if (terminalTarget === progress.terminal) {
             receipts.save(target);
-            if (embeddedRecovery) window.ReactNativeWebView.postMessage(`open-recovery-terminal:${terminalTarget}`);
-            else location.assign(privateTerminalLink({ terminal: terminalTarget }));
+            if (embeddedRecovery) window.ReactNativeWebView.postMessage(`open-recovery-terminal:${terminalTarget}:${progress.conversation ?? ''}`);
+            else location.assign(privateTerminalLink({ terminal: terminalTarget, conversation: progress.conversation }));
             return;
           }
           terminalTarget = progress.terminal;
@@ -1193,7 +1209,7 @@ byId('new-agent-form').addEventListener('submit', async (event) => {
   newAgentKind.disabled = true;
   newAgentDismiss.hidden = true;
   try {
-    const response = await agentRequest(target, 'start', { lane: lane.terminal, agent: newAgentKind.value }, isCurrent);
+    const response = await agentRequest(target, 'start', { lane: lane.terminal, conversation: lane.conversation ?? '', agent: newAgentKind.value }, isCurrent);
     if (!response || !isCurrent()) return;
     if (!response.ok) {
       const detail = await response.text();
@@ -1334,7 +1350,7 @@ reviewButton.addEventListener('click', async () => {
   reviewNotice = '';
   showTerminalActivity();
   try {
-    const response = await laneAction('review', { lane: job.terminal, review: job.review }, () => reviewJob === job);
+    const response = await laneAction('review', { lane: job.terminal, conversation: job.conversation ?? '', review: job.review }, () => reviewJob === job);
     if (!response || reviewJob !== job) return;
     if (response.ok) {
       reviewed = job.review;

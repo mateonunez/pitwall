@@ -132,7 +132,7 @@ def check_push_recovery(directory):
     endpoint = subscription["endpoint"]
     args = SimpleNamespace(workspace=None, root=[], exact_root=[])
     row = dict(id="%1", server="42:100", pane_pid="480", since=101,
-               state="asking", draft=False, failed=False, monitoring=False, request="101.11")
+               state="asking", display_state="asking", unread=False, failed=False, monitoring=False, request="101.11")
     file = Path(directory) / "subscriptions.json"
     file.write_text(json.dumps({endpoint: subscription}))
     delivered = []
@@ -179,7 +179,7 @@ def check_push_recovery(directory):
         assert fresh.test(subscription) == "accepted"
         assert delivered[-1]["tag"] == "pitwall-test" and delivered[-1]["path"] == "/?alerts=1"
         assert fresh.test(subscription) == "wait"
-        row.update(state="done", favorite=True, review="101:1")
+        row.update(state="done", display_state="monitoring", unread=True, monitoring=True, favorite=True, review="101:1")
         fresh.watch_once(args, {})
         assert len(delivered) == 4, "completion alerts are opt-in"
         settings = {"subscription": subscription, "favoriteCompletions": True}
@@ -586,7 +586,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
                 state = json.loads(get(port, progress, authorized)[1])
                 if reconnect == sid:
                     resumed_target = tmux("display", "-p", "-t", pane, "#{pane_id},#{pid}:#{start_time},#{pane_pid}")
-                    assert state == {"state": "ready", "terminal": resumed_target}
+                    assert state == {"state": "ready", "terminal": resumed_target, "conversation": choice["receiptKey"]}
                     tmux("move-window", "-d", "-s", "personal:" + sid, "-t", "=personal-other:")
                 else:
                     assert state == {"state": "starting"}
@@ -689,9 +689,15 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             previous = next(lane["conversation"] for lane in json.loads(body)["lanes"] if lane["terminal"] == target)
             assert len(previous) == 64
             scope = SimpleNamespace(workspace="personal", root=[str(allowed)], exact_root=[])
+            tmux("set", "-p", "-t", pane, "@pitwall_request", "123.11")
             previous_row = mobile["scoped_lane"](scope, env, target)
-            with event_stream(port, frame_path + "&conversation=" + previous) as response:
+            approval = frame_path + "&conversation=" + previous + "&request=123.11"
+            with event_stream(port, approval) as response:
                 frame = event_data(response)
+                tmux("set", "-p", "-t", pane, "@pitwall_request", "123.12")
+                payload = {"lane": target, "stream": frame["stream"], "sequence": 1, "input": "1"}
+                assert get(port, endpoint, headers, "POST", json.dumps(payload).encode())[0] == 409
+                assert get(port, approval, authorized)[0] == 404
                 tmux("set", "-p", "-t", pane, "@pitwall_session", "replacement-conversation")
                 try:
                     mobile["terminal_input"](scope, env, previous_row, b"wrong-conversation", False)
@@ -703,6 +709,11 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
                 assert get(port, endpoint, headers, "POST", json.dumps(stale).encode())[0] == 409
                 assert get(port, frame_path + "&conversation=" + previous, authorized)[0] == 404
                 assert action("takeover", {"lane": target, "conversation": previous})[0] == 409
+                assert action("favorite", {"lane": target, "conversation": previous, "favorite": False})[0] == 409
+                assert action("favorite", {"lane": target, "favorite": False})[0] == 409
+                assert action("start", {"lane": target, "conversation": previous, "agent": "codex",
+                                         "request": "ab12cd34-0000-4000-8000-0123456789bb"})[0] == 409
+            tmux("set", "-pu", "-t", pane, "@pitwall_request")
             body = get(port, "/api/snapshot", authorized)[1]
             assert b"replacement-conversation" not in body
             current = next(lane["conversation"] for lane in json.loads(body)["lanes"] if lane["terminal"] == target)
@@ -741,8 +752,9 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
 
             review_route = "/api/lane/review"
 
+            review_conversation = ""
             def review(revision, lane=target, request_headers=headers):
-                body = json.dumps({"lane": lane, "review": revision}).encode()
+                body = json.dumps({"lane": lane, "review": revision, "conversation": review_conversation}).encode()
                 return get(port, review_route, request_headers, "POST", body)[0]
 
             pane = target.split(",")[0]
@@ -768,9 +780,10 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             tmux("set", "-p", "-t", sibling, "@pitwall_state", "done")
             assert review("123:0") == 409
             tmux("set", "-p", "-t", pane, "@pitwall_state", "done")
+            tmux("set", "-p", "-t", pane, "@pitwall_monitors", "1")
             data = json.loads(get(port, "/api/snapshot", authorized)[1])
             unread_lane = next(lane for lane in data["lanes"] if lane["terminal"] == target)
-            assert unread_lane["state"] == "done" and unread_lane["unread"] is True
+            assert unread_lane["state"] == "monitoring" and unread_lane["unread"] and unread_lane["monitoring"]
             revision = unread_lane["review"]
             assert revision == "123:0", revision
             tmux("set", "-p", "-t", pane, "@pitwall_review_generation", "1")
@@ -793,10 +806,12 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert review("123:1") == 409
             after_review = json.loads(get(port, "/api/snapshot", authorized)[1])
             seen = next(lane for lane in after_review["lanes"] if lane["terminal"] == target)
+            assert seen["state"] == "monitoring" and seen["monitoring"]
             assert seen["unread"] is False and seen["result"]["id"] == "123:1" and seen["result"]["reviewedAt"]
             assert tmux("display", "-p", "-t", pane, "#{@pitwall_state} #{@pitwall_reviewed}") == "idle 1"
             assert tmux("display", "-p", "-t", sibling, "#{@pitwall_state}") == "done"
             tmux("kill-pane", "-t", sibling)
+            tmux("set", "-pu", "-t", pane, "@pitwall_monitors")
             hook_env = dict(env, TMUX_PANE=pane)
             hook_input = json.dumps({"session_id": "review-qa", "cwd": str(allowed)})
             tmux("set", "-p", "-t", pane, "@pitwall_session", "review-qa")
@@ -809,8 +824,14 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert next_result["result"]["id"] != seen["result"]["id"], next_result
             assert next_result["result"]["reviewedAt"] is None
             next_id, next_conversation = next_result["result"]["id"], next_result["conversation"]
+            assert review(next_id) == 409, "an identified lane requires its conversation"
+            review_conversation = next_conversation
             assert complete_result("123:1", conversation=next_conversation) == 409
-            assert review(next_id) == 204, "a stale review must leave the new result unread"
+            still_unread = next(lane for lane in json.loads(get(port, "/api/snapshot", authorized)[1])["lanes"]
+                                if lane["terminal"] == target)
+            assert still_unread["unread"] and still_unread["result"]["id"] == next_id
+            assert still_unread["result"]["reviewedAt"] is None
+            assert review(next_id) == 204
             acknowledged = next(lane for lane in json.loads(get(port, "/api/snapshot", authorized)[1])["lanes"]
                                 if lane["terminal"] == target)
             assert not acknowledged["unread"] and acknowledged["result"]["id"] == next_id

@@ -30,7 +30,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 # Isolated Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
+from pitwall_tmux import read_lanes
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,6 +90,8 @@ VIEWER_RENDERERS = {"github-actions", "graph", "graph-horizontal", "dag", "archi
 VIEWER_POLICY = "sandbox allow-scripts; frame-ancestors 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
 
 REVIEW_REVISION = re.compile(r"[0-9]{1,20}:[0-9]{1,20}")
+CURRENT_REQUEST = "#{?#{@pitwall_request},#{@pitwall_request},#{@pitwall_since}}"
+REQUEST_REVISION = re.compile(r"[0-9]+(?:[.:][0-9]+)*")
 CURRENT_REVIEW = "#{?#{@pitwall_since},#{@pitwall_since},0}:#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}"
 RESULT_SAVED = "#{&&:#{!=:#{@pitwall_result_since},},#{==:#{@pitwall_result_session},#{@pitwall_session}}}"
 RESULT_GENERATION = "#{?#{@pitwall_review_generation},#{@pitwall_review_generation},0}"
@@ -126,27 +130,6 @@ def usage_rows(output, now):
     return rows
 
 
-def read_lanes(workspace, roots, exact_roots, env):
-    args = [str(ROOT / "bin/pitwall"), "ls", "--json", "--agent-session"]
-    if workspace:
-        args.extend(("--workspace", workspace))
-    for root in roots:
-        args.extend(("--root", root))
-    for root in exact_roots:
-        args.extend(("--exact-root", root))
-    return json.loads(read_command(args, dict(env, PITWALL_LS_PINNED_ROOTS="1")))
-
-
-def lane_state(row):
-    if row["state"] == "done" and row["failed"]:
-        return "failed"
-    if row["draft"]:
-        return "draft"
-    if row["state"] == "idle" and row["monitoring"]:
-        return "monitoring"
-    return row["state"]
-
-
 def terminal_target(row):
     return f'{row["id"]},{row["server"]},{row["pane_pid"]}'
 
@@ -173,7 +156,42 @@ def bookmarks_enabled(args):
     return args.control and not (args.workspace or args.root or args.exact_root)
 
 
+def codex_snapshot(args):
+    roots = [Path(root) for root in args.root]
+    exact_roots = [Path(root) for root in args.exact_root]
+    if not roots and not exact_roots:
+        raise ValueError("A Codex workspace requires a project scope.")
+    try:
+        moved = any(root.resolve(strict=True) != root or not root.is_dir() for root in roots + exact_roots)
+    except (OSError, RuntimeError):
+        moved = True
+    if moved:
+        raise ValueError("A configured project scope has moved.")
+    lanes = []
+    for session, folder in codex_sessions(args.codex_socket):
+        if not folder.is_absolute() or session["state"] not in STATES:
+            continue
+        try:
+            folder = folder.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not folder.is_dir() or not (folder in exact_roots or any(folder.is_relative_to(root) for root in roots)):
+            continue
+        lanes.append({
+            "name": session["name"],
+            "agent": session["agent"],
+            "workspace": folder.name or "Codex",
+            "state": session["state"],
+            "conversation": recovery_key(session["agent"], session["conversation"]),
+            "unread": False,
+        })
+    return {"workspace": "Codex sessions", "updatedAt": int(time.time()), "lanes": lanes, "usage": [],
+            "control": False, "bookmarks": False}
+
+
 def snapshot(args, env):
+    if getattr(args, "codex_socket", None):
+        return codex_snapshot(args)
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     lanes = []
     seen = set()
@@ -181,7 +199,7 @@ def snapshot(args, env):
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        state = lane_state(row)
+        state = row["display_state"]
         if state in STATES:
             lane = {
                 "name": row["window"][:100],
@@ -189,7 +207,7 @@ def snapshot(args, env):
                 "workspace": row["session"][:100],
                 "project": row["origin"] or row["session"],
                 "state": state,
-                "unread": row["state"] == "done",
+                "unread": row["unread"],
                 "since": row["since"],
                 "urgent": state == "asking" and row["urgent"],
                 "monitoring": row["monitoring"],
@@ -205,7 +223,7 @@ def snapshot(args, env):
                     lane["request"] = request_revision(row)
                     if row["question"]:
                         lane["question"] = row["question"]
-                if state in ("done", "failed") and row["review"]:
+                if row["unread"] and row["review"]:
                     lane["review"] = row["review"]
             lanes.append(lane)
     now = int(time.time())
@@ -226,7 +244,7 @@ def snapshot(args, env):
 def scoped_lane(args, env, target, conversation=None):
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     for row in rows:
-        if terminal_target(row) == target and lane_state(row) in STATES:
+        if terminal_target(row) == target and row["display_state"] in STATES:
             if conversation is not None and conversation_id(row) != conversation:
                 raise ValueError("The agent session changed")
             return row
@@ -264,7 +282,7 @@ def recovery_progress(args, env, key):
         elif confirmed == session and state in STATES and TARGET.fullmatch(target):
             ready.add(target)
     if len(ready) == 1:
-        return {"state": "ready", "terminal": ready.pop()}
+        return {"state": "ready", "terminal": ready.pop(), "conversation": key}
     return {"state": "starting" if starting else "unconfirmed"}
 
 
@@ -307,7 +325,7 @@ def bookmark_action(args, env, payload):
         if not TARGET.fullmatch(target) or not RECOVERY_KEY.fullmatch(conversation):
             raise ValueError("Invalid lane.")
         row = scoped_lane(args, env, target, conversation)
-        command.extend((row["id"], server, row["agent_session"]))
+        command.extend((row["id"], server, row["agent_session"], row["action_target"]))
     else:
         command.extend(("--all", server))
     return read_command(command, env, timeout=15).strip().splitlines()[-1]
@@ -334,7 +352,7 @@ def format_literal(value):
     return value.replace("#", "##").replace(",", "#,").replace("}", "#}")
 
 
-def in_pane(args, env, row, command, *, bracketed=False, review=None, result=None, anchor=False, bind_conversation=False):
+def in_pane(args, env, row, command, *, bracketed=False, review=None, result=None, anchor=False, request=None):
     pane = row["id"]
     target = pane
     if args.workspace or anchor:
@@ -352,8 +370,12 @@ def in_pane(args, env, row, command, *, bracketed=False, review=None, result=Non
         checks.append(f'#{{==:#{{pane_current_path}},{format_literal(row["folder"])}}}')
     if bracketed:
         checks.append("#{==:#{bracket_paste_flag},1}")
-    if bind_conversation:
-        checks.append(f'#{{==:#{{@pitwall_session}},{format_literal(row.get("agent_session", ""))}}}')
+    checks.append(
+        f'#{{==:#{{pid}}:#{{start_time}}/#{{pane_id}}/#{{pane_pid}}/#{{@pitwall_harness}}/#{{@pitwall_session}},'
+        f'{format_literal(row["action_target"])}}}'
+    )
+    if request is not None:
+        checks.append(f"#{{&&:#{{==:#{{E:@pitwall-state-fmt}},asking}},#{{==:{CURRENT_REQUEST},{request}}}}}")
     if review is not None:
         checks.append(f"#{{&&:#{{==:#{{E:@pitwall-state-fmt}},done}},#{{==:{CURRENT_REVIEW},{review}}}}}")
     if result is not None:
@@ -366,8 +388,8 @@ def in_pane(args, env, row, command, *, bracketed=False, review=None, result=Non
     return output
 
 
-def start_agent(args, env, target, agent):
-    row = scoped_lane(args, env, target)
+def start_agent(args, env, target, agent, conversation):
+    row = scoped_lane(args, env, target, conversation)
     if not re.fullmatch(r"\$[0-9]+:@[0-9]+", row["tab"]):
         raise ValueError("Workspace unavailable")
     executable = discover_agents(env).get(agent)
@@ -457,7 +479,7 @@ def launch_progress(args, env, request):
     panes = {fields[0] for line in markers.splitlines() if len(fields := line.split("\t")) == 3
              and fields[2] == f"{request}:{fields[1]}"}
     for row in read_lanes(args.workspace, args.root, args.exact_root, env):
-        if row["id"] in panes and row["agent_session"] and lane_state(row) in STATES:
+        if row["id"] in panes and row["agent_session"] and row["display_state"] in STATES:
             return {"state": "ready", "terminal": terminal_target(row), "conversation": conversation_id(row)}
     return {"state": "starting" if panes else "unconfirmed"}
 
@@ -469,9 +491,9 @@ def lane_changed(env, *window):
         pass
 
 
-def mark_read(args, env, target, revision):
-    row = scoped_lane(args, env, target)
-    if lane_state(row) not in ("done", "failed") or row["review"] != revision:
+def mark_read(args, env, target, revision, conversation):
+    row = scoped_lane(args, env, target, conversation)
+    if not row["unread"] or row["review"] != revision:
         raise ValueError("Review has changed")
     pane = row["id"]
     in_pane(args, env, row, f"set -p -t {pane} @pitwall_state idle; "
@@ -854,21 +876,20 @@ def complete_result_review(args, env, target, revision, conversation):
                      f"if-shell -F -t {pane} '{unread}' "
                      f"'set -p -t {pane} @pitwall_state idle; set -p -t {pane} @pitwall_reviewed 1; "
                      "display-message -p acknowledged' 'display-message -p reviewed'",
-                     result=revision, bind_conversation=True)
+                     result=revision)
     if output.strip() == "acknowledged":
         lane_changed(env, row["tab"].split(":")[-1])
 
 
-def set_favorite(args, env, target, favorite):
-    row = scoped_lane(args, env, target)
+def set_favorite(args, env, target, favorite, conversation):
+    row = scoped_lane(args, env, target, conversation)
     in_pane(args, env, row, f"set -p -t {row['id']} @pitwall_favorite {int(favorite)}; display-message -p yes")
     lane_changed(env)
 
 
 def terminal_frame(args, env, row):
     pane = row["id"]
-    output = in_pane(args, env, row, f"display-message -p -t {pane} '{FRAME}'; capture-pane -ep -t {pane}",
-                     bind_conversation=True)
+    output = in_pane(args, env, row, f"display-message -p -t {pane} '{FRAME}'; capture-pane -ep -t {pane}")
     dimensions, _, screen = output.partition("\n")
     cols, rows, x, y, cursor, cursor_keys, keypad, bracketed_paste = map(int, dimensions.split())
     # Colors survive, but the captured pane cannot instruct the browser terminal to send input.
@@ -878,11 +899,11 @@ def terminal_frame(args, env, row):
             "bracketedPaste": bool(bracketed_paste), "screen": screen.removesuffix("\n")}
 
 
-def terminal_input(args, env, row, data, bracketed):
+def terminal_input(args, env, row, data, bracketed, *, request=None):
     keys = " ".join(f"{byte:02x}" for byte in data)
     pane = row["id"]
     in_pane(args, env, row, f"send-keys -t {pane} -H {keys}; display-message -p -- sent",
-            bracketed=bracketed, bind_conversation=True)
+            bracketed=bracketed, request=request)
 
 
 def input_bytes(text, literal):
@@ -906,16 +927,16 @@ def terminal_update(args, env, row):
     return {"output": output.removesuffix("captured\n")[-65536:]}
 
 
-def terminal_reader(args, env, target, capture, row=None):
+def terminal_reader(args, env, target, capture, row=None, *, conversation=None):
     def read():
         nonlocal row
         if row is None:
-            row = scoped_lane(args, env, target)
+            row = scoped_lane(args, env, target, conversation)
         try:
             return capture(args, env, row)
         except (ValueError, subprocess.CalledProcessError):
             newer = scoped_lane(args, env, target)
-            if capture is terminal_frame and conversation_id(newer) != conversation_id(row):
+            if conversation_id(newer) != conversation_id(row):
                 raise
             if all(newer[field] == row[field] for field in ("folder", "session", "tab")):
                 raise
@@ -925,9 +946,10 @@ def terminal_reader(args, env, target, capture, row=None):
 
 
 class TerminalStream:
-    def __init__(self, target, conversation):
+    def __init__(self, target, conversation, request=None):
         self.target = target
         self.conversation = conversation
+        self.request = request
         self.token = secrets.token_urlsafe(32)
         self.next_sequence = 1
         self.acknowledged = 0
@@ -948,7 +970,7 @@ class TerminalStream:
             row = scoped_lane(args, env, self.target, self.conversation)
             # A timeout can follow delivery. Consume the sequence before running tmux.
             self.next_sequence += 1
-            terminal_input(args, env, row, data, bracketed)
+            terminal_input(args, env, row, data, bracketed, request=self.request)
             self.acknowledged = sequence
             self.wake.set()
 
@@ -1059,7 +1081,7 @@ def unread_completions(rows):
     return {
         f'{terminal_target(row)}/{row["review"]}': terminal_target(row)
         for row in rows
-        if lane_state(row) == "done" and row["pane_pid"] and row.get("review")
+        if row["unread"] and not row["failed"] and row["pane_pid"] and row.get("review")
     }
 
 
@@ -1233,7 +1255,7 @@ class AttentionPush:
         rows = read_lanes(args.workspace, args.root, args.exact_root, env)
         waiting = {}
         for row in rows:
-            if lane_state(row) == "asking" and row["pane_pid"]:
+            if row["display_state"] == "asking" and row["pane_pid"]:
                 target = terminal_target(row)
                 waiting[f'{target}/{request_revision(row)}'] = target
         completions = {}
@@ -1353,7 +1375,7 @@ def serve(args, env):
         def workspace_snapshot(self, *, reuse=False):
             nonlocal workspace_data, workspace_read_at, workspace_revision
             with workspace_lock:
-                # Nearby streams share a read. An explicit refresh always reads tmux.
+                # Nearby streams share a read. An explicit refresh always reads the selected source.
                 if not reuse or time.monotonic() - workspace_read_at > 1.25:
                     previous = workspace_data
                     workspace_data = None
@@ -1478,7 +1500,14 @@ def serve(args, env):
                 body, mime = assets[url.path]
                 self.reply(200, body, mime)
             elif self.path == "/api/health":
-                health = workspace_health(env)
+                if getattr(args, "codex_socket", None):
+                    try:
+                        self.workspace_snapshot(reuse=True)
+                        health = "ready"
+                    except SNAPSHOT_ERRORS:
+                        health = "codex-unavailable"
+                else:
+                    health = workspace_health(env)
                 self.reply(200 if health == "ready" else 503, json.dumps({"workspace": health}).encode(),
                            "application/json")
             elif url.path == "/api/snapshot" and url.query in ("", "recent=1"):
@@ -1488,7 +1517,7 @@ def serve(args, env):
                 try:
                     result = self.workspace_snapshot(reuse=bool(url.query))
                 except SNAPSHOT_ERRORS:
-                    health = workspace_health(env)
+                    health = "codex-unavailable" if getattr(args, "codex_socket", None) else workspace_health(env)
                     result = {"error": "Workspace unavailable.", "workspaceStatus": health, "uiBuild": ui_build}
                     self.reply(503, json.dumps(result).encode(), "application/json")
                 else:
@@ -1599,9 +1628,10 @@ def serve(args, env):
                     return
                 interactive = url.path == "/api/terminal/frame"
                 conversation = params.get("conversation", [None])
-                if interactive and (len(conversation) != 1 or
-                                    (conversation[0] and not RECOVERY_KEY.fullmatch(conversation[0]))):
-                    self.reply(400, b"Invalid conversation.")
+                request = params.get("request", [None])
+                if (len(conversation) != 1 or (conversation[0] and not RECOVERY_KEY.fullmatch(conversation[0]))
+                        or len(request) != 1 or (request[0] is not None and not REQUEST_REVISION.fullmatch(request[0]))):
+                    self.reply(400, b"Invalid terminal identity.")
                     return
                 heartbeat = "terminal" if params.get("heartbeat") == ["1"] else None
                 preview = url.path == "/api/terminal/preview"
@@ -1611,9 +1641,10 @@ def serve(args, env):
                 elif slots.acquire(blocking=False):
                     try:
                         if interactive:
-                            self.interactive_terminal(target[0], conversation[0], heartbeat=heartbeat)
+                            self.interactive_terminal(target[0], conversation[0] or "", request[0], heartbeat=heartbeat)
                         else:
-                            read = terminal_reader(args, env, target[0], terminal_update)
+                            read = terminal_reader(args, env, target[0], terminal_update,
+                                                   conversation=conversation[0])
                             if preview:
                                 try:
                                     result = read()
@@ -1630,13 +1661,15 @@ def serve(args, env):
             else:
                 self.reply(404, b"Not found.")
 
-        def interactive_terminal(self, target, conversation, *, heartbeat=None):
+        def interactive_terminal(self, target, conversation, request, *, heartbeat=None):
             try:
                 row = scoped_lane(args, env, target, conversation)
+                if request is not None and (row["state"] != "asking" or request_revision(row) != request):
+                    raise ValueError("Request changed")
             except SNAPSHOT_ERRORS:
                 self.reply(404, b"Terminal unavailable.")
                 return
-            terminal = TerminalStream(target, conversation_id(row))
+            terminal = TerminalStream(target, conversation_id(row), request)
             with streams_lock:
                 owner = control_owner(target)
                 if owner is not None and owner.conversation != terminal.conversation:
@@ -1753,16 +1786,17 @@ def serve(args, env):
                 target = payload["lane"]
                 if not TARGET.fullmatch(target):
                     raise ValueError("Invalid lane")
+                conversation = payload.get("conversation", "")
+                if conversation != "" and not RECOVERY_KEY.fullmatch(conversation):
+                    raise ValueError("Invalid conversation")
                 if is_start:
                     agent, request = payload["agent"], payload["request"]
                     if agent not in AGENTS or request is None:
                         raise ValueError("Invalid agent")
-                    self.recorded_request(request, ("start", target, agent), lambda: start_agent(args, env, target, agent))
+                    self.recorded_request(request, ("start", target, agent, conversation),
+                                          lambda: start_agent(args, env, target, agent, conversation))
                     return
                 if is_takeover:
-                    conversation = payload.get("conversation")
-                    if conversation is not None and conversation != "" and not RECOVERY_KEY.fullmatch(conversation):
-                        raise ValueError("Invalid conversation")
                     try:
                         row = scoped_lane(args, env, target, conversation)
                     except SNAPSHOT_ERRORS:
@@ -1789,7 +1823,7 @@ def serve(args, env):
                     if not REVIEW_REVISION.fullmatch(revision):
                         raise ValueError("Invalid review")
                     try:
-                        mark_read(args, env, target, revision)
+                        mark_read(args, env, target, revision, conversation)
                     except SNAPSHOT_ERRORS:
                         self.reply(409, b"This result has changed or is no longer available.")
                     else:
@@ -1826,7 +1860,7 @@ def serve(args, env):
                     if type(favorite) is not bool:
                         raise ValueError("Invalid favorite")
                     try:
-                        set_favorite(args, env, target, favorite)
+                        set_favorite(args, env, target, favorite, conversation)
                     except SNAPSHOT_ERRORS:
                         self.reply(409, b"This lane is no longer available.")
                     else:
@@ -1897,6 +1931,8 @@ def check_mobile(args, env):
     try:
         visible = snapshot(args, env)
     except SNAPSHOT_ERRORS:
+        if getattr(args, "codex_socket", None):
+            raise ValueError("Could not read scoped Codex sessions. Check the App Server socket and project scope.") from None
         raise ValueError("Could not read scoped lanes. Check the workspace and load Pitwall in this tmux server.") from None
     if args.tailscale_user:
         check_private_serve(args, env)
@@ -2009,6 +2045,7 @@ def main():
     parser.add_argument("--conversation", default="", help="conversation identifier from /api/snapshot")
     parser.add_argument("--json", action="store_true", help="print the configuration check as JSON")
     parser.add_argument("--socket", help="use this exact tmux socket path")
+    parser.add_argument("--codex-socket", help="serve a read-only workspace from this local Codex App Server socket")
     parser.add_argument("--workspace", help="limit to this exact tmux workspace")
     parser.add_argument("--root", action="append", default=[], help="absolute project directory (repeatable)")
     parser.add_argument("--exact-root", action="append", default=[], help="absolute working directory without descendants (repeatable)")
@@ -2020,6 +2057,12 @@ def main():
     parser.add_argument("--tailscale-user", help="require this exact Tailscale Serve login")
     parser.add_argument("--include-usage", action="store_true", help="include this server's cached account-wide limits")
     args = parser.parse_args()
+    if args.codex_socket is not None:
+        if not Path(args.codex_socket).is_absolute() or not (args.root or args.exact_root):
+            parser.error("--codex-socket requires an absolute socket path and --root or --exact-root.")
+        if any((args.socket, args.workspace, args.terminal, args.control, args.include_usage, args.push_state,
+                args.service, args.attach_projection, args.install_projection_viewer)):
+            parser.error("--codex-socket serves a read-only workspace without tmux settings or service installation.")
     if args.json and not args.check:
         parser.error("--json requires --check.")
     if args.attach_projection:
@@ -2066,10 +2109,14 @@ def main():
         if args.service in ("status", "uninstall"):
             mobile_service(args, env)
             return
-        tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
-        if not tmux_socket.startswith("/") or "," in tmux_socket:
-            parser.error("Could not identify the tmux socket.")
-        env["TMUX"] = f"{tmux_socket},0,0"
+        tmux_socket = None
+        if args.codex_socket:
+            importlib.import_module("websockets.sync.client")
+        else:
+            tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
+            if not tmux_socket.startswith("/") or "," in tmux_socket:
+                parser.error("Could not identify the tmux socket.")
+            env["TMUX"] = f"{tmux_socket},0,0"
         if args.attach_projection:
             attach_projection(args, env)
         elif args.check:
@@ -2081,6 +2128,8 @@ def main():
     except KeyboardInterrupt:
         pass
     except ImportError:
+        if args.codex_socket:
+            parser.exit(1, "pitwall mobile: install websockets in the Python environment to use --codex-socket.\n")
         parser.exit(1, "pitwall mobile: install pywebpush in the Python environment to use --push-state.\n")
     except ValueError as error:
         parser.exit(1, f"pitwall mobile: {error}\n")

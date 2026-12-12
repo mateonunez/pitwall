@@ -65,6 +65,29 @@ Then add `run-shell ~/.tmux/plugins/pitwall/pitwall.tmux` to your tmux config, r
 
 After setting up Pitwall in tmux, run `pitwall island` from the tmux server you want to use. The first launch builds the native app with Swift 6 or newer. Click the notch to open it. On a display without a notch, click the capsule below the menu bar. [Install, configure and troubleshoot Island](macos/README.md).
 
+### Find local agent sessions
+
+Run `pitwall sessions` to see the local agent inventory, from tmux and, on macOS, ChatGPT Desktop. The inventory works outside tmux. With `--json`, each source reports whether it is available, unavailable or unsupported. Each item has a source-local ID, an agent, an optional name and conversation ID, and a live state when the source provides it. See the [core contract](docs/core-contract.md#session-inventory) for field and state semantics.
+
+On macOS, `pitwall desktop` lists conversations held by the local server bundled with ChatGPT Desktop. Choose an ID and run `pitwall desktop open ID` to open it in the app. Use `pitwall desktop --json` for the Desktop list alone.
+
+This experiment uses the Desktop process's open writer-lock files. Desktop can hold a conversation while it is idle or while another chat is selected. The list includes titles when they are available in the local Codex index. It reads no transcripts and reports no turn or approval state.
+
+#### Pilot live Codex state outside tmux
+
+Select an accessible Codex App Server Unix socket explicitly. Use a Python 3.10+ environment on your PATH and install the optional WebSocket client in that environment.
+
+```sh
+python3 -m pip install 'websockets==16.0'
+codex_socket="${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock"
+pitwall sessions --codex-socket "$codex_socket" --json
+pitwall mobile --codex-socket "$codex_socket" --root /absolute/project/path
+```
+
+The web pilot is read-only and requires a project scope. Use `--exact-root` to admit just that working directory. Terminal, review and recovery actions continue to use their existing tmux interfaces. The web samples the local App Server through the existing workspace stream. It shows a disconnected source as unavailable and reconciles on reconnect. Private Desktop sessions still use the separate presence pilot when their App Server is inaccessible.
+
+The synthetic pilot shows the same waiting conversation in the [CLI](preview/pitwall-codex-native-cli.png) and the [scoped mobile web view](preview/pitwall-codex-native-web.png).
+
 ### Use Pitwall on mobile
 
 [Watch the mobile walkthrough (MP4)](preview/pitwall-mobile.mp4). It follows a request from the workspace to the terminal, then opens a result and its diff. The walkthrough uses an isolated workspace with synthetic data.
@@ -265,7 +288,7 @@ Turn on **Automanaged** in Settings to sort agent tabs, including ones opened la
 
 An unread result stays unread until its tab has been selected in an attached tmux client for 10 continuous seconds after completion. Switching away resets the timer. **Review acknowledgement (seconds)** sets the interval. To acknowledge immediately, highlight the lane in Lanes and open its actions (`→`), then press `k` for **Mark as read**. Use this for tabs linked to several workspaces or set the interval to 0 for manual acknowledgement only. Acknowledged quiet tabs move to Idle when you leave them.
 
-A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. In Lanes, search `state:asking` for blocking requests or `state:done` for unread results, wherever their tabs are. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
+A split tab uses the highest-priority signal across its panes. A blocking request goes to **Needs you**, then active work goes to **Working**, a background watcher to **Monitoring**, an unread result to **Review**, and unsent input to **Draft**. Quiet tabs fall back to the Idle timeout. In Lanes, press F1 for requests and unread failures or F2 for unread results, wherever their tabs are. An unread completion can remain in Monitoring while its watcher runs. Failures use a ✗ and stay in the lane details until the next turn. Pitwall updates watchers from Claude's task snapshot at the end of a turn. Type `monitoring` or `failed` to filter Lanes. With Claude Code 2.1.78 or newer, `pitwall install --write` adds the `StopFailure` hook to an existing setup.
 
 The tab you are using moves after you leave it. Mixed agent and shell tabs and tabs linked to several workspaces stay in place. A single-pane managed tab follows its agent state even when tmux reports a shell wrapper. The project's recipe and restore records keep their workspace of origin. After a tmux restart, restored agent tabs are sorted again while the preview is on. Turning the preview off pauses routing and keeps tabs where they are. [Lane state and count rules](docs/lane-state.md).
 
@@ -472,11 +495,13 @@ Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall se
 
 ## How it fits together
 
+The diagram below shows the current tmux-backed workspace. The [target architecture](docs/core-architecture.svg) and [migration plan](docs/roadmap.md#core-migration) describe how session state moves into the core.
+
 ![Pitwall architecture showing the shared tmux workspace, the native macOS Island, and the optional web service behind private Tailscale Serve.](docs/architecture.svg)
 
 The hook runs next to your agents' other hooks on every tool call, so it stays in plain `sh` and makes two tmux calls when nothing changed. Drawing is tmux format strings reading pane options: no process starts per redraw. Each agent session leaves a small record in `~/.local/state/pitwall/lanes/` so restore knows what to bring back.
 
-Island reads tmux metadata directly and uses the CLI for lane snapshots and actions. The optional web service uses the same CLI for lane snapshots and talks to the tmux socket for terminal output and input. The diagram shows an example of a macOS user LaunchAgent supervising the web service on a configured port. The service needs the Mac and tmux server to be running, and remote access also needs Tailscale.
+Island reads tmux metadata directly and uses the CLI for lane snapshots and actions. The default web workspace uses the same CLI for lane snapshots and talks to the tmux socket for terminal output and input. The diagram shows a macOS user LaunchAgent supervising that workspace. The opt-in Codex pilot connects directly to a local App Server and can run without tmux. Remote access uses Tailscale.
 
 Codex can run its hooks from a shared daemon and Hermes from its gateway. I look for the session ID on a pane and, for Hermes, in the terminal's session record before falling back to the session folder. Codex thread titles can distinguish agents in the same folder. If the match is still ambiguous, the lanes keep their previous state. The words I use are in [CONTEXT.md](CONTEXT.md).
 

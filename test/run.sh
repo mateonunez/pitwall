@@ -292,6 +292,17 @@ if command -v nvim >/dev/null; then # the Neovim side reads the same lanes: an a
 fi
 pw answer "$QR" 1 >/dev/null; sleep 0.3
 eq "answer sends one key to a lane that asks" "$($T capture-pane -p -t "$QP" | grep -v '^ *$' | tail -1)" 1
+cat >"$prompt_race/tmux" <<'SH'
+#!/bin/sh
+case "$1:${6:-}" in
+  if-shell:send-keys*)
+    "$REAL_TMUX" set -p -t "$RACE_PANE" @pitwall_request "$NEXT_REQUEST"
+    ;;
+esac
+exec "$REAL_TMUX" "$@"
+SH
+eq "CLI answer refuses the replacement request on the same pane"   "$(export REAL_TMUX="$(command -v tmux)" RACE_PANE="$QP" NEXT_REQUEST="$request.2" PATH="$prompt_race:$PATH"; pw answer "$QR" 2 2>&1 | grep -c 'request changed')" 1
+eq "a refused answer leaves the visible input alone" "$($T capture-pane -p -t "$QP" | grep -v '^ *$' | tail -1)" 1
 WR=$(pw ls | awk '$2 ~ /\/two$/ { print $1 }')
 eq "and refuses a lane that does not ask" "$(pw answer "$WR" 1 2>&1 | grep -c 'is not asking')" 1
 hook "$QP" PostToolUse
@@ -456,6 +467,7 @@ if ! python3 "$ROOT/test/panels.py"; then fail=1; fi
 python3 -I "$ROOT/test/bookmarks.py" || fail=1
 python3 -I "$ROOT/test/mobile.py" || fail=1
 python3 -I "$ROOT/test/dashboard-fetch.py" || fail=1
+python3 -I "$ROOT/test/sessions.py" || fail=1
 if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
   node "$ROOT/mobile/sync-design.mjs" --check || fail=1
   node --test "$ROOT/test/iphone-workspace.mjs" "$ROOT/test/mobile-design.mjs" "$ROOT/test/mobile-drafts.mjs" "$ROOT/test/mobile-receipts.mjs" || fail=1
@@ -599,7 +611,7 @@ eq "refused: a name that is not lowercase" "$(bad name Bad 'lowercase letters')"
 eq "refused: a run outside the plugin" "$(bad run ../x 'inside the plugin')" 1
 eq "refused: an event pitwall does not send" "$(bad events lane.nope 'no event called lane.nope')" 1
 eq "refused: a command pitwall has" "$(bad command ls "pitwall ls is pitwall's own")" 1
-for builtin in agents bookmark island; do
+for builtin in agents bookmark desktop island sessions; do
   eq "refused: a plugin claiming $builtin" "$(bad command "$builtin" "pitwall $builtin is pitwall's own")" 1
 done
 eq "refused: a newer pitwall than this one" "$(bad pitwall '>=99.0' 'needs pitwall >=99.0')" 1
@@ -991,7 +1003,7 @@ keys F1
 until_screen '❯ inbox▏'
 esc
 keys F1
-until_screen '❯ state:asking▏' && until_screen '◆ delta' && eq "F1 finds requests across workspaces" "$(lanes_shown)" 2
+until_screen '❯ state:needs-you▏' && until_screen '◆ delta' && eq "F1 finds requests across workspaces" "$(lanes_shown)" 2
 until_screen 'Approve the fixture?'
 eq "Lanes ignores an old queued handoff and preserves its note" \
   "$(screen | grep -cE '^[^│]*(HANDOFFS|lab/gamma)[^│]*│') $(cat "$archive/a1000000000000000000000000000000.md")" "0 Saved before the update"
@@ -1339,7 +1351,12 @@ while [ -z "$($B list-clients -F '#{client_pid}')" ] && [ "$i" -lt 40 ]; do slee
 eq "a stale island server identity cannot change the active pane" \
   "$(scoped_pitwall go --pane "$ISLAND_TARGET" '1:1' 2>&1) $($B list-clients -F '#{client_session}')" \
   'This lane or its terminal is no longer available. scope-neighbor'
-island_pid=$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER")
+island_binding=$($B display -p -t "$ISLAND_TARGET" '#{pid}:#{start_time}/#{pane_id}/#{pane_pid}/#{@pitwall_harness}/#{@pitwall_session}')
+original_island_session=$($B display -p -t "$ISLAND_TARGET" '#{@pitwall_session}')
+$B set -p -t "$ISLAND_TARGET" @pitwall_session replacement
+eq "Island refuses the same pane after it changes conversation"   "$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" "$island_binding" 2>&1) $($B list-clients -F '#{client_session}')"   'This lane or its terminal is no longer available. scope-neighbor'
+$B set -p -t "$ISLAND_TARGET" @pitwall_session "$original_island_session"
+island_pid=$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" "$island_binding")
 eq "the island selects the exact pane and returns its terminal process" \
   "$($B list-clients -F '#{client_pid}:#{pane_id}')" "$island_pid:$ISLAND_TARGET"
 island_tab=$($B new-window -dP -F '#{session_id}:#{window_id}' -t '=scope-neighbor:' -n 'shell; daily')
@@ -1701,7 +1718,7 @@ for bucket in needs-you monitoring review idle; do
   ORDER_FIXTURES="$ORDER_FIXTURES $pane"
   case $bucket in
     needs-you) lane "$pane" asking ;;
-    monitoring) lane "$pane" idle; $B set -p -t "$pane" @pitwall_monitors 1 ;;
+    monitoring) lane "$pane" done; $B set -p -t "$pane" @pitwall_monitors 1 ;;
     review) lane "$pane" done ;;
     idle) lane "$pane" idle ;;
   esac
@@ -1724,6 +1741,8 @@ dashboard_priority() {
   screen | awk -F '│' '{ sub(/^ +/, "", $1); sub(/ +$/, "", $1) } $1 ~ /^(WAITING FOR YOU|WORKING|MONITORING|REVIEW|DRAFTS|IDLE|PITWALL-IDLE)$/ { print $1 }' | paste -sd ' ' -
 }
 eq "grouping by state uses the workspace priority" "$(dashboard_priority)" 'WAITING FOR YOU WORKING MONITORING REVIEW DRAFTS IDLE'
+eq "a monitored result is visibly unread in the dashboard" "$(screen | grep -c '✓ order-monitoring .*unread · monitoring')" 1
+
 draft_row=$(screen | awk '{ sub(/│.*/, "") } /^ +DRAFTS / { section = "drafts" } /native-input/ && section == "drafts" { print; exit }')
 eq "the Drafts heading replaces the repeated row badge" "$(printf '%s\n' "$draft_row" | grep -c '^▌.*native-input .*codex')" 1
 eq "the Drafts row omits repeated draft metadata" "$(printf '%s\n' "$draft_row" | grep -ci draft)" 0
@@ -1741,6 +1760,10 @@ esc
 keys -l state:monitoring
 until_screen 'order-monitoring'
 until_screen 'order-review' absent
+esc
+keys F2
+until_screen '❯ state:done▏'
+eq "Unread includes both ordinary and monitored results" "$(screen | grep -cE '✓ order-(monitoring|review) ')" 2
 esc
 for pane in $ORDER_FIXTURES; do $B kill-window -t "$pane"; done
 $B send-keys -t "$INPUT" -l c

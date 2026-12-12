@@ -18,6 +18,7 @@
 PITWALL="$(cd "$(dirname "$0")" && pwd)/pitwall"
 STATS="$(dirname "$PITWALL")/pitwall-stats"
 . "${PITWALL%/*}/../lib/pitwall-features.sh"
+. "${PITWALL%/*}/../lib/pitwall-actions.sh"
 E=$'\033'
 US=$'\037' # rows are read on this separator: a tab is whitespace to `read`, so empty fields would collapse
 BOLD="${E}[1m" RESET="${E}[0m" EOL="${E}[K"
@@ -39,7 +40,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pitwall-dash.XXXXXX")
 NEW4=0; ((BASH_VERSINFO[0] >= 4)) && NEW4=1
 
 tick=0 cols=80 lines=24 now=0 dirty=1 load_pid='' quota_data='' sys_hist='' u_sample='' u_pid='' u_status='' u_next=0 u_day='' sig='' psig='' metrics='' metrics_for='' stats_pid='' stats_due=0 quota=''
-L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=()
+L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() L_display=() L_binding=()
 AUTO=off settings_group='' usage_query='' plugin_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
 K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=() K_groups=()
 _last_group=''
@@ -58,6 +59,7 @@ mode=browse                           # browse · actions · move · agent · pr
 help_page=keys help_top=0 help_rows=0
 query='' found='' searched=0 search_started=-1 # with a leading /, found holds the panes whose output matched
 target='' target_label=''             # what actions, move, prompts and confirmations apply to
+write_panes=() write_bindings=()
 prompt_label='' prompt_do=''          # a prompt's question, and what ⏎ does with the answer
 follow='' notice='' pending='' back_sig='' other_sig='' first_go=''
 pa_pid='' pa_view='' pa_root='' pa_key=''
@@ -168,15 +170,11 @@ matches() {
   ((hit))
 }
 
-lane_priority() { # Automanaged state grouping applies to each lane; workspace grouping follows the whole tab.
-  local i=$1
-  lane_group=${L_state[i]}
-  [ "$AUTO" = on ] || return 0
-  case $lane_group:${L_activity[i]}:${L_draft[i]} in
-    asking:*) lane_group=needs-you ;;
-    done:Monitoring*:* | idle:Monitoring*:*) lane_group=monitoring ;;
-    done:*) lane_group=review ;;
-    idle:*:pane | idle:*:workspace) lane_group=draft ;;
+lane_priority() { # State grouping reads the same presentation as Island and web.
+  case ${L_display[$1]} in
+    asking | failed) lane_group=needs-you ;;
+    done) lane_group=review ;;
+    *) lane_group=${L_display[$1]} ;;
   esac
 }
 
@@ -189,7 +187,7 @@ lane_matches() {
     case $w in
       draft) [ -n "${L_draft[i]}" ] ;;
       label:*) [[ " ${L_labels[i]} " == *" ${w#label:} "* ]] ;;
-      state:*) lane_priority "$i"; [[ ${L_state[i]} == "${w#state:}" || $lane_group == "${w#state:}" ]] ;;
+      state:*) lane_priority "$i"; [[ ${L_state[i]} == "${w#state:}" || ${L_display[i]} == "${w#state:}" || $lane_group == "${w#state:}" ]] ;;
       *) [[ $hay == *"$w"* ]] ;;
     esac || { hit=0; break; }
   done
@@ -228,21 +226,21 @@ load_poll() {
 # The list is rebuilt (and redrawn) only when something on it changed.
 parse() {
   local data=$1 fetched_view=$2
-  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
+  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version display binding bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
   lanes_file=$data/lanes
   if [ "$mode" = browse ] && [[ $cur_sig == lane:* ]]; then
     cursor_id=${L_id[${cur_sig#*:}]} cur_sig=''
   fi
-  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() WS=() WS_bucket=()
-  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version; do
+  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() L_display=() L_binding=() WS=() WS_bucket=()
+  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version display binding; do
     [ "$id" = "$cursor_id" ] && cur_sig="lane:${#L_id[@]}"
     [ "$fav" = 1 ] || fav=0
     L_fav+=("$fav")
     L_urgent+=("$urgent") L_state+=("$state") L_session+=("$session") L_window+=("$window") L_id+=("$id") L_since+=("$since")
     L_harness+=("$harness") L_task+=("$task") L_transcript+=("$transcript") L_sid+=("$sid") L_dir+=("$dir") L_q+=("$q") L_ch+=("$ch")
     L_labels+=("$labels") L_draft+=("${draft#-}") L_activity+=("$activity") L_accent+=("$accent") L_route+=("$route")
-    L_version+=("${version:--}")
-    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route$version|"
+    L_version+=("${version:--}") L_display+=("$display") L_binding+=("$binding")
+    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route$version$display$binding|"
   done <"$lanes_file"
   while IFS=$'\t' read -r bucket m; do WS+=("$m") WS_bucket+=("$bucket"); done <"$data/ws"
   rest=${marks#|}
@@ -562,8 +560,7 @@ section() { ((${#I_kind[@]})) && item head '' ''; item head '' "$1" "${2:-}"; } 
 rank_of() { # rank_of <lane> → $rk
   lane_priority "$1"
   case $lane_group in
-    asking | needs-you) rk=1 ;;
-    done) rk=2 ;;
+    needs-you) rk=1 ;;
     working) rk=3 ;;
     monitoring) rk=4 ;;
     review) rk=5 ;;
@@ -1079,8 +1076,8 @@ build() {
         local favorites=() waiting=() drafts=() monitoring=() review=() others=() rest=() st j key
         for ((i = 0; i < ${#L_id[@]}; i++)); do
           if ((L_fav[i])); then favorites+=("$i")
-          elif [ "${L_state[i]}" = asking ] || { [ "$AUTO" != on ] && [ "${L_state[i]}" = done ]; }; then waiting+=("$i")
-          elif [ "$AUTO:$GROUP" = on:state ]; then
+          elif [[ ${L_display[i]} = asking || ${L_display[i]} = failed ]] || { [ "$AUTO:$GROUP" = off:workspace ] && [ "${L_state[i]}" = done ]; }; then waiting+=("$i")
+          elif [ "$GROUP" = state ]; then
             lane_priority "$i"
             case $lane_group in
               monitoring) monitoring+=("$i") ;;
@@ -1363,10 +1360,14 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       [ -z "${L_route[ref]}" ] || workspace+=" → ${L_route[ref]}"
       style "${L_state[ref]}" "${L_urgent[ref]}"
       age "${L_since[ref]}"
-      case ${L_state[ref]} in asking) st="asking${a:+ $a}" stc=$colour ;; done) st="done${a:+ $a}" stc=$GREEN ;; esac
-      if [ "${L_state[ref]}" = done ] && [[ ${L_activity[ref]} == *Failed ]]; then
-        glyph='✗' colour=$RED st="failed${a:+ $a}" stc=$RED
-      fi
+      case ${L_display[ref]} in
+        asking) st="asking${a:+ $a}" stc=$colour ;;
+        failed) glyph='✗' colour=$RED st="failed · unread" stc=$RED ;;
+        monitoring)
+          if [ "${L_state[ref]}" = done ]; then st='unread · monitoring' stc=$BLUE
+          else glyph='◉' colour=$BLUE st="monitoring${a:+ $a}" stc=$BLUE; fi ;;
+        done) st="done${a:+ $a}" stc=$GREEN ;;
+      esac
       if [ "$view" = usage ] && [ "$mode" = browse ]; then # the columns of the header above
         local tw ta c="${U_cost[ref]-}" p="${U_pct[ref]-}" k="${U_cache[ref]-}" cc='—'
         [ -n "$c" ] && cc="\$$c"
@@ -1847,7 +1848,7 @@ draw_help() {
   fi
   local key_help=(
     'type:find lanes, workspaces, actions, commands (in a plugin view, what it lists)' ':an action and a lane, like «rename ait», put that action first' \
-    'F1 F2:filter requests or unread results in Lanes (search empty)' \
+    'F1 F2:filter Needs you or Unread in Lanes (search empty)' \
     '//text:search the lanes'"'"' output (⏎)' \
     "ctrl-$nav_down ctrl-$nav_up:down, up (the arrows too)" '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
     'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
@@ -1967,7 +1968,12 @@ draw() {
   clock
   spin_at=()
   for ((i = 0; i < ${#L_id[@]}; i++)); do
-    case ${L_state[i]} in asking) c_ask=$((c_ask + 1)) ;; done) c_done=$((c_done + 1)) ;; working) c_work=$((c_work + 1)) ;; *) c_idle=$((c_idle + 1)) ;; esac
+    [ "${L_state[i]}" != done ] || c_done=$((c_done + 1))
+    case ${L_display[i]} in
+      asking | failed) c_ask=$((c_ask + 1)) ;;
+      working | monitoring) c_work=$((c_work + 1)) ;;
+      idle | draft) c_idle=$((c_idle + 1)) ;;
+    esac
   done
   # Top: primary tabs and context for the selected view.
   local tabs tl=0 v vl primary right='' counts='' count_width=0
@@ -2123,8 +2129,14 @@ spin() {
 # --- actions ------------------------------------------------------------------------------------------------
 
 jump() {
-  local id=${L_id[$1]} elapsed
-  if [ -n "$id" ] && tmux switch-client -t "$id" \; select-window -t "$id" \; select-pane -t "$id"; then
+  local id=${L_id[$1]} elapsed selected=''
+  if lane_action_guard "${L_binding[$1]}" "$id"; then
+    # A detached dashboard can validate the target even when it has no client to switch.
+    selected=$(tmux if-shell -F -t "$id" "$action_guard" \
+      "display-message -p accepted; switch-client -t '$id'; select-window -t '$id'; select-pane -t '$id'; display-message -p opened" 2>/dev/null) || :
+  fi
+  [ "$selected" != accepted ] || exit 0
+  if [ "$selected" = $'accepted\nopened' ]; then
     feature_use visit-lane
     if [ "$view" = lanes ] && [ -n "$query" ] && ((search_started >= 0)); then
       elapsed=$((SECONDS - search_started))
@@ -2133,8 +2145,9 @@ jump() {
       elif ((elapsed <= 15)); then feature_use lane-search-open-6-to-15s
       else feature_use lane-search-open-over-15s; fi
     fi
+    exit 0
   fi
-  exit 0
+  notice='the lane changed · select it again'; dirty=1
 }
 
 # Back to the list, on what the cursor was on before tab: an answer must never land on the lane above it.
@@ -2186,17 +2199,24 @@ run_inline() { # run a full-screen program here (lumen, less, lazygit), then com
 dir_of() { if [ -n "${L_dir[$1]-}" ]; then printf '%s' "${L_dir[$1]}"; else tmux display -p -t "${L_id[$1]}" '#{pane_current_path}' 2>/dev/null; fi; }
 
 lane_if_current() {
-  local since=${L_since[$1]} pane=${L_id[$1]} state=${L_state[$1]} version=${L_version[$1]} option guard applied
-  case $since:$version in *[!0-9:.-]*) return 1 ;; esac
-  case $state in asking) option=@pitwall_request ;; done) option=@pitwall_review_generation ;; *) return 1 ;; esac
-  guard="#{&&:#{==:#{E:@pitwall-state-fmt},$state},#{&&:#{==:#{@pitwall_since},$since},#{==:#{?#{$option},#{$option},-},$version}}}"
-  applied=$(tmux if-shell -F -t "$pane" "$guard" "$2; display-message -p yes" 2>/dev/null) || return 1
-  [ "$applied" = yes ]
+  local since=${L_since[$1]:--}
+  lane_action_apply "${L_binding[$1]}" "${L_id[$1]}" "$2" "${L_state[$1]}" "$since" "${L_version[$1]}"
+}
+
+prompt_write() {
+  local label=$1 index
+  shift
+  write_panes=() write_bindings=()
+  for index in "$@"; do
+    write_panes+=("${L_id[index]}")
+    write_bindings+=("${L_binding[index]}")
+  done
+  ask "$label" '' write
 }
 
 answer_lane() { # answer_lane <lane> <1|2|3>: only to a lane that asks, never typed into one that works
   [ "${L_state[$1]}" = asking ] || return 1
-  if lane_if_current "$1" "send-keys -t ${L_id[$1]} $2"; then feature_use answer; notice="answered $2 to ${L_window[$1]}"
+  if lane_if_current "$1" "send-keys -t '${L_id[$1]}' $2"; then feature_use answer; notice="answered $2 to ${L_window[$1]}"
   else notice='the lane changed · review its current state'; fi
   load_obsolete=1
   load; peek
@@ -2224,8 +2244,17 @@ group_act() { # group_act <code>: close, interrupt, restart, write or rename eve
   case $1 in
     close) target_label="close $n lanes$( ((sel_working)) && printf ' (%s working)' "$sel_working")"; mode=confirm prompt_do=closesel dirty=1 ;;
     restart) target_label="restart $n agents"; mode=confirm prompt_do=restartsel dirty=1 ;;
-    interrupt) feature_use interrupt; for i in ${sel[@]+"${sel[@]}"}; do tmux send-keys -t "${L_id[i]}" Escape; done; marks='|' notice="interrupted $n agents"; to_browse ;;
-    write) ask "to $n agents" '' writesel ;;
+    interrupt)
+      local interrupted=0
+      for i in ${sel[@]+"${sel[@]}"}; do
+        if lane_action_apply "${L_binding[i]}" "${L_id[i]}" "send-keys -t '${L_id[i]}' Escape"; then
+          interrupted=$((interrupted + 1))
+        fi
+      done
+      ((interrupted == 0)) || feature_use interrupt
+      marks='|' notice="interrupted $interrupted of $n agents"; to_browse ;;
+
+    write) prompt_write "to $n agents" "${sel[@]}" ;;
     rename) ask "prefix for $n tabs" '' renamesel ;;
   esac
 }
@@ -2295,8 +2324,13 @@ act() { # act <ref>: what an action or a command does
       run_inline sh -c "tmux capture-pane -p -e -J -t '${L_id[arg]}' -S -3000 | awk '{ l[NR] = \$0 } /[^[:space:]]/ { last = NR } END { for (i = 1; i <= last; i++) print l[i] }' | less -R +G"
       to_browse
       ;;
-    write) target=${L_id[arg]}; upper "${L_window[arg]}"; ask "to $u" '' write ;;
-    interrupt) tmux send-keys -t "${L_id[arg]}" Escape; notice="interrupted ${L_window[arg]}"; to_browse ;;
+    write) upper "${L_window[arg]}"; prompt_write "to $u" "$arg" ;;
+    interrupt)
+      if lane_action_apply "${L_binding[arg]}" "${L_id[arg]}" "send-keys -t '${L_id[arg]}' Escape"; then
+        notice="interrupted ${L_window[arg]}"
+      else notice='the lane changed · select it again'; fi
+      to_browse ;;
+
     restart)
       [ -n "${L_sid[arg]}" ] && cmd=$("$PITWALL" _resume-cmd "${L_harness[arg]}" "${L_sid[arg]}" 2>/dev/null)
       [ -n "$cmd" ] || { notice="no session to resume in ${L_window[arg]}"; to_browse; return; }
@@ -2355,7 +2389,7 @@ act() { # act <ref>: what an action or a command does
     movenew) do_move "$query" ;;
     read)
       [ "${L_state[arg]}" = done ] || return
-      if lane_if_current "$arg" "set -p -t ${L_id[arg]} @pitwall_state idle; set -p -t ${L_id[arg]} @pitwall_reviewed 1"; then
+      if lane_if_current "$arg" "set -p -t '${L_id[arg]}' @pitwall_state idle; set -p -t '${L_id[arg]}' @pitwall_reviewed 1"; then
         feature_use mark-read; notice="${L_window[arg]} marked as read"
         if [ "$AUTO" = on ]; then "$PITWALL" _lane-changed --all >/dev/null 2>&1 &
         else "$PITWALL" _lane-changed >/dev/null 2>&1 & fi
@@ -2372,8 +2406,8 @@ act() { # act <ref>: what an action or a command does
     restore) saved_open ;;
     archive) saved_open archive ;;
     bookmarks) saved_open bookmarks ;;
-    bookmark-one) target=${L_id[arg]} bookmark_session=${L_sid[arg]}; ask "bookmark ${L_window[arg]}" '' bookmark-save ;;
-    bookmark-all) target=--all bookmark_session=''; ask 'bookmark all lanes' '' bookmark-save ;;
+    bookmark-one) target=${L_id[arg]} bookmark_session=${L_sid[arg]} bookmark_binding=${L_binding[arg]}; ask "bookmark ${L_window[arg]}" '' bookmark-save ;;
+    bookmark-all) target=--all bookmark_session='' bookmark_binding=''; ask 'bookmark all lanes' '' bookmark-save ;;
     search)
       found='|' searched=1
       for ((i = 0; i < ${#L_id[@]}; i++)); do tmux capture-pane -p -J -t "${L_id[i]}" -S -500 2>/dev/null | grep -qiF -- "${query:1}" && found+="${L_id[i]}|"; done
@@ -2481,7 +2515,7 @@ answer() { # ⏎ in a prompt
   local v=$query ws dir pane recipients=()
   case $prompt_do in
     bookmark-save)
-      if ! notice=$("$PITWALL" bookmark save "$v" "$target" "${server/./:}" "$bookmark_session" 2>&1); then dirty=1; return; fi
+      if ! notice=$("$PITWALL" bookmark save "$v" "$target" "${server/./:}" "$bookmark_session" "$bookmark_binding" 2>&1); then dirty=1; return; fi
       saved_open bookmarks
       notice="Bookmarked as $v."
       return
@@ -2494,8 +2528,19 @@ answer() { # ⏎ in a prompt
       ;;
     rename) [ -n "$v" ] && tmux rename-window -t "$target" -- "$v" && feature_use rename-lane; notice="tab renamed: $v" ;;
     wsrename) [ -n "$v" ] && "$PITWALL" ws rename "$target" "${v//[^A-Za-z0-9._-]/-}" >/dev/null 2>&1; notice="workspace renamed: $v" ;;
-    write) [ -n "$v" ] && tmux send-keys -t "$target" -l -- "$v" && tmux send-keys -t "$target" Enter && feature_use send && notice='sent' ;;
-    writesel) [ -n "$v" ] && { feature_use send; selected; for i in ${sel[@]+"${sel[@]}"}; do tmux send-keys -t "${L_id[i]}" -l -- "$v"; tmux send-keys -t "${L_id[i]}" Enter; done; marks='|' notice="sent to ${#sel[@]} agents"; } ;;
+    write)
+      if [ -n "$v" ]; then
+        local index sent=0 count=${#write_panes[@]}
+        for ((index = 0; index < count; index++)); do
+          if lane_action_send "${write_bindings[index]}" "${write_panes[index]}" "$v"; then sent=$((sent + 1)); fi
+        done
+        ((sent == 0)) || feature_use send
+        if ((count > 1)); then marks='|' notice="sent to $sent of $count agents"
+        elif ((sent)); then notice='sent'
+        else notice='the lane changed · nothing sent'; fi
+      fi
+      write_panes=() write_bindings=()
+      ;;
     renamesel)
       v=${v//[^A-Za-z0-9._-]/-}
       if [ -n "$v" ]; then
@@ -2854,14 +2899,17 @@ while :; do
   case $k in
     F1 | F2)
       if [ "$mode:$view:$query" = browse:lanes: ]; then
-        if [ "$k" = F1 ]; then filter=asking filter_event=filter-needs-you; else filter=done filter_event=filter-unread; fi
-        case " ${L_state[*]} " in
-          *" $filter "*)
+        if [ "$k" = F1 ]; then filter=needs-you filter_event=filter-needs-you; else filter=done filter_event=filter-unread; fi
+        for ((i = 0; i < ${#L_id[@]}; i++)); do
+          lane_priority "$i"
+          if [[ ${L_state[i]} = "$filter" || $lane_group = "$filter" ]]; then
             query="state:$filter" search_started=$SECONDS cur_sig='' auto_pick=1 top=0
             feature_use "$filter_event"
             feature_use lane-search
-            build; peek ;;
-        esac
+            build; peek
+            break
+          fi
+        done
       fi
       continue ;;
     DOWN) step 1; continue ;;

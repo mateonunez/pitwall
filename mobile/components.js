@@ -15,7 +15,7 @@ export function timeLabel(seconds) {
 }
 
 export function laneKey(lane) {
-  return lane.terminal || [lane.workspace, lane.name, lane.agent].join('/');
+  return lane.terminal || lane.conversation || [lane.workspace, lane.name, lane.agent].join('/');
 }
 
 export function laneLabel(lane) {
