@@ -99,13 +99,19 @@ export function emptyLanesMessage(lanes, filter) {
   return 'No lanes match this view.';
 }
 
-export function lanesInGroup(lanes, states) {
-  return lanes.filter((lane) => states.includes(lane.state))
-    .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
+export function lanesInGroup(lanes, group, filter = 'all') {
+  if (filter === 'review' && group !== 'review') return [];
+  const matches = filter === 'review' ? [...lanes] : lanes.filter((lane) => laneGroups[group].states.includes(lane.state));
+  return matches.sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
 }
 
 export function lanePresentation(lane) {
-  return lane.urgent ? ['Urgent', 'warning'] : laneStates[lane.state] ?? [lane.state, 'neutral'];
+  if (lane.urgent) return ['Urgent', 'warning'];
+  if ((lane.unread && lane.state === 'monitoring') || (lane.state === 'done' && lane.monitoring)) {
+    return ['Unread · Monitoring', 'success'];
+  }
+  if (lane.unread && lane.state === 'failed') return ['Failed · Unread', 'danger'];
+  return laneStates[lane.state] ?? [lane.state, 'neutral'];
 }
 
 export function laneContext(lane) {

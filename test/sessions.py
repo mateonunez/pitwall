@@ -87,19 +87,47 @@ class Desktop(unittest.TestCase):
 
 class Inventory(unittest.TestCase):
     def test_inventory_uses_the_tmux_display_states_used_by_web(self):
-        pane = {"server": "123:456", "window": "Project",
-                "harness": "codex", "agent_session": ""}
         fixture = ROOT / "test/fixtures/session-state.json"
         cases = json.loads(fixture.read_text(encoding="utf-8"))
-        rows = [dict(pane, id=f"%{index}", **case["lane"]) for index, case in enumerate(cases, 1)]
-        with patch("sys.platform", "linux"), patch.dict(INVENTORY.__globals__, read_lanes=lambda *_: rows):
-            result = INVENTORY({})
-        self.assertEqual([row["state"] for row in result["sessions"]],
-                         [case["displayState"] for case in cases])
+        with tempfile.TemporaryDirectory() as directory:
+            socket_path = str(Path(directory).resolve() / "tmux.sock")
+            tmux = ["tmux", "-S", socket_path]
+            subprocess.run(tmux + ["-f", "/dev/null", "new-session", "-ds", "contract"], check=True)
+            try:
+                def run(*args):
+                    return subprocess.check_output(tmux + list(args), text=True).strip()
+
+                run("set", "-g", "@pitwall-state-fmt", "#{@pitwall_state}")
+                run("set", "-g", "@pitwall_automanaged", "on")
+                for index, case in enumerate(cases, 1):
+                    pane = run("new-window", "-dP", "-t", "contract", "-n", f"lane-{index}", "-F", "#{pane_id}")
+                    lane = case["lane"]
+                    run("set", "-p", "-t", pane, "@pitwall_state", lane["state"])
+                    run("set", "-p", "-t", pane, "@pitwall_harness", "codex")
+                    for field, option in (("monitoring", "monitors"), ("failed", "failed")):
+                        if lane.get(field):
+                            run("set", "-p", "-t", pane, f"@pitwall_{option}", "1")
+                    if lane.get("draft"):
+                        pid = run("display", "-p", "-t", pane, "#{pane_pid}")
+                        run("set", "-p", "-t", pane, "@pitwall_input_draft", f"{pid}:")
+
+                env = dict(os.environ, TMUX=f"{socket_path},0,0", PITWALL_FEATURE_USAGE="off",
+                           XDG_STATE_HOME=directory)
+                with patch("sys.platform", "linux"):
+                    result = INVENTORY(env)
+                sessions = {row["name"]: row for row in result["sessions"]}
+                for index, case in enumerate(cases, 1):
+                    row = sessions[f"lane-{index}"]
+                    self.assertEqual(row["state"], case["displayState"], case)
+                    self.assertEqual(row["unread"], case["lane"]["state"] == "done", case)
+                    self.assertEqual(row["monitoring"], case["lane"].get("monitoring", False), case)
+            finally:
+                subprocess.run(tmux + ["kill-server"], check=True)
 
     def test_sources_share_the_contract_without_overwriting_each_other(self):
         pane = {"server": "123:456", "id": "%2", "window": "Project",
-                "harness": "codex", "agent_session": THREAD, "state": "asking"}
+                "harness": "codex", "agent_session": THREAD, "state": "asking", "display_state": "asking",
+                "monitoring": False, "unread": False}
         threads = [{"id": THREAD, "title": "Project"}]
         with patch("sys.platform", "darwin"), patch.dict(
             INVENTORY.__globals__,
@@ -110,7 +138,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(result["sources"], {"tmux": "available", "codex-desktop": "available"})
         self.assertEqual(result["sessions"], [
             {"source": "tmux", "id": "123:456/%2", "agent": "codex", "name": "Project",
-             "conversation": THREAD, "state": "asking"},
+             "conversation": THREAD, "state": "asking", "monitoring": False, "unread": False},
             {"source": "codex-desktop", "id": THREAD, "agent": "codex", "name": "Project",
              "conversation": THREAD, "state": None},
         ])
@@ -125,7 +153,8 @@ class Inventory(unittest.TestCase):
         self.assertEqual(result["sessions"][0]["id"], THREAD)
 
         pane = {"server": "123:456", "id": "%2", "window": "Project",
-                "harness": "codex", "agent_session": "", "state": "working"}
+                "harness": "codex", "agent_session": "", "state": "working", "display_state": "working",
+                "monitoring": False, "unread": False}
         with patch("sys.platform", "darwin"), patch.dict(
             INVENTORY.__globals__, read_lanes=lambda *_: [pane],
             desktop_threads=Mock(side_effect=OSError),

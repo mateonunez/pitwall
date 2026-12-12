@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_codex import codex_sessions
 from pitwall_desktop import desktop_threads
-from pitwall_tmux import lane_state, read_lanes
+from pitwall_tmux import read_lanes
 
 
 def inventory(env, codex_socket=None):
@@ -33,7 +33,9 @@ def inventory(env, codex_socket=None):
                 "agent": lane["harness"],
                 "name": lane["window"],
                 "conversation": lane["agent_session"] or None,
-                "state": lane_state(lane),
+                "state": lane["display_state"],
+                "monitoring": lane["monitoring"],
+                "unread": lane["unread"],
             })
         sessions.extend(panes.values())
         sources["tmux"] = "available"

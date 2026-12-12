@@ -237,8 +237,8 @@ function displayLanes() {
     : latest.lanes;
   const matches = findLanes(workspace, laneSearch.value, filter);
   let visible = 0;
-  for (const [name, { states }] of Object.entries(laneGroups)) {
-    const lanes = lanesInGroup(matches, states);
+  for (const name of Object.keys(laneGroups)) {
+    const lanes = lanesInGroup(matches, name, filter);
     visible += lanes.length;
     byId(`${name}-section`).hidden = !lanes.length;
     replaceText(byId(`${name}-count`), String(lanes.length));
@@ -414,7 +414,7 @@ function display(snapshot, fresh = false) {
   if (requestedLane && (fresh || (linkedLane && !alertLink))) {
     const lane = linkedLane;
     requestedLane = null;
-    if (alertReview !== null && (lane?.state !== 'done' || lane.review !== alertReview)) {
+    if (alertReview !== null && (!lane?.unread || lane.state === 'failed' || lane.review !== alertReview)) {
       clearTerminalLink();
       replaceText(byId('lane-action-status'), 'This unread result is no longer available.');
     } else if (attentionLink && (lane?.state !== 'asking' || (alertRequest && lane.request !== alertRequest))) {

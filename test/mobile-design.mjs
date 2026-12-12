@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
+  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, themes,
 } from '../mobile/design.mjs';
 
 function luminance(color) {
@@ -41,7 +41,7 @@ test('workspace groups keep favorites first and share lane labels and context', 
   const working = { state: 'working', agent: 'codex', project: 'Pitwall', workspace: 'Review' };
   const favorite = { state: 'monitoring', favorite: true, agent: 'hermes', workspace: 'Review' };
   const waiting = { state: 'asking', urgent: true, agent: 'claude', workspace: 'Review' };
-  assert.deepEqual(lanesInGroup([working, favorite, waiting], laneGroups.active.states), [favorite, working]);
+  assert.deepEqual(lanesInGroup([working, favorite, waiting], 'active'), [favorite, working]);
   assert.deepEqual(lanePresentation(waiting), ['Urgent', 'warning']);
   assert.deepEqual(lanePresentation(favorite), ['Monitoring', 'success']);
   assert.equal(laneContext(working), 'Pitwall · Codex');
@@ -67,4 +67,17 @@ test('workspace search combines lane text and the selected filter', () => {
   assert.equal(emptyLanesMessage([], 'favorites'), 'No agent lanes are available.');
   assert.equal(emptyLanesMessage([active], 'favorites'), 'No favorites yet.');
   assert.equal(emptyLanesMessage(lanes, 'favorites'), 'No lanes match this view.');
+});
+
+test('an unread result with a monitor stays active and appears under the Unread filter', () => {
+  const monitored = { name: 'Build', state: 'monitoring', monitoring: true, unread: true };
+  const failed = { name: 'Sync', state: 'failed', monitoring: true, unread: true };
+  const acknowledged = { ...monitored, unread: false };
+  assert.deepEqual(lanePresentation(monitored), ['Unread · Monitoring', 'success']);
+  assert.deepEqual(lanePresentation(failed), ['Failed · Unread', 'danger']);
+  const unread = findLanes([monitored, failed, acknowledged], '', 'review');
+  assert.deepEqual(lanesInGroup(unread, 'review', 'review'), [monitored, failed]);
+  assert.deepEqual(lanesInGroup(unread, 'active', 'review'), []);
+  assert.deepEqual(findLanes([monitored, failed, acknowledged], '', 'attention'), [failed]);
+  assert.deepEqual(lanesInGroup([monitored, failed, acknowledged], 'active'), [monitored, acknowledged]);
 });

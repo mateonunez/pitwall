@@ -21,14 +21,3 @@ def read_lanes(workspace, roots, exact_roots, env):
         capture_output=True, check=True, timeout=3, encoding="utf-8", errors="replace",
     )
     return json.loads(result.stdout)
-
-
-def lane_state(row):
-    state = row["state"]
-    if state == "done" and row.get("failed"):
-        return "failed"
-    if row.get("draft"):
-        return "draft"
-    if state == "idle" and row.get("monitoring"):
-        return "monitoring"
-    return state

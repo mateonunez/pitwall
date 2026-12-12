@@ -39,7 +39,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pitwall-dash.XXXXXX")
 NEW4=0; ((BASH_VERSINFO[0] >= 4)) && NEW4=1
 
 tick=0 cols=80 lines=24 now=0 dirty=1 load_pid='' quota_data='' sys_hist='' u_sample='' u_pid='' u_status='' u_next=0 u_day='' sig='' psig='' metrics='' metrics_for='' stats_pid='' stats_due=0 quota=''
-L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=()
+L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() L_display=()
 AUTO=off settings_group='' usage_query='' plugin_query='' editing_setting='' setting_draft='' edit_pos=0 settings_ready=0 profile_value='' setting_origin=''
 K_id=() K_kind=() K_default=() K_group=() K_title=() K_help=() K_live=() K_groups=()
 _last_group=''
@@ -168,15 +168,11 @@ matches() {
   ((hit))
 }
 
-lane_priority() { # Automanaged state grouping applies to each lane; workspace grouping follows the whole tab.
-  local i=$1
-  lane_group=${L_state[i]}
-  [ "$AUTO" = on ] || return 0
-  case $lane_group:${L_activity[i]}:${L_draft[i]} in
-    asking:*) lane_group=needs-you ;;
-    done:Monitoring*:* | idle:Monitoring*:*) lane_group=monitoring ;;
-    done:*) lane_group=review ;;
-    idle:*:pane | idle:*:workspace) lane_group=draft ;;
+lane_priority() { # State grouping reads the same presentation as Island and web.
+  case ${L_display[$1]} in
+    asking | failed) lane_group=needs-you ;;
+    done) lane_group=review ;;
+    *) lane_group=${L_display[$1]} ;;
   esac
 }
 
@@ -189,7 +185,7 @@ lane_matches() {
     case $w in
       draft) [ -n "${L_draft[i]}" ] ;;
       label:*) [[ " ${L_labels[i]} " == *" ${w#label:} "* ]] ;;
-      state:*) lane_priority "$i"; [[ ${L_state[i]} == "${w#state:}" || $lane_group == "${w#state:}" ]] ;;
+      state:*) lane_priority "$i"; [[ ${L_state[i]} == "${w#state:}" || ${L_display[i]} == "${w#state:}" || $lane_group == "${w#state:}" ]] ;;
       *) [[ $hay == *"$w"* ]] ;;
     esac || { hit=0; break; }
   done
@@ -228,21 +224,21 @@ load_poll() {
 # The list is rebuilt (and redrawn) only when something on it changed.
 parse() {
   local data=$1 fetched_view=$2
-  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
+  local rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version display bucket group draft_bg draft_fg cursor_id='' new='' kept='|' gone=0 m rest
   lanes_file=$data/lanes
   if [ "$mode" = browse ] && [[ $cur_sig == lane:* ]]; then
     cursor_id=${L_id[${cur_sig#*:}]} cur_sig=''
   fi
-  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() WS=() WS_bucket=()
-  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version; do
+  L_fav=() L_state=() L_session=() L_window=() L_id=() L_since=() L_harness=() L_task=() L_transcript=() L_sid=() L_urgent=() L_dir=() L_q=() L_ch=() L_labels=() L_draft=() L_activity=() L_accent=() L_route=() L_version=() L_display=() WS=() WS_bucket=()
+  while IFS="$US" read -r rank state session window id since harness task transcript sid urgent dir q ch fav managed labels draft activity accent route version display; do
     [ "$id" = "$cursor_id" ] && cur_sig="lane:${#L_id[@]}"
     [ "$fav" = 1 ] || fav=0
     L_fav+=("$fav")
     L_urgent+=("$urgent") L_state+=("$state") L_session+=("$session") L_window+=("$window") L_id+=("$id") L_since+=("$since")
     L_harness+=("$harness") L_task+=("$task") L_transcript+=("$transcript") L_sid+=("$sid") L_dir+=("$dir") L_q+=("$q") L_ch+=("$ch")
     L_labels+=("$labels") L_draft+=("${draft#-}") L_activity+=("$activity") L_accent+=("$accent") L_route+=("$route")
-    L_version+=("${version:--}")
-    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route$version|"
+    L_version+=("${version:--}") L_display+=("$display")
+    new+="$state$id$since$task$urgent$session$window$dir$q$ch$fav$labels$draft$activity$accent$route$version$display|"
   done <"$lanes_file"
   while IFS=$'\t' read -r bucket m; do WS+=("$m") WS_bucket+=("$bucket"); done <"$data/ws"
   rest=${marks#|}
@@ -562,8 +558,7 @@ section() { ((${#I_kind[@]})) && item head '' ''; item head '' "$1" "${2:-}"; } 
 rank_of() { # rank_of <lane> → $rk
   lane_priority "$1"
   case $lane_group in
-    asking | needs-you) rk=1 ;;
-    done) rk=2 ;;
+    needs-you) rk=1 ;;
     working) rk=3 ;;
     monitoring) rk=4 ;;
     review) rk=5 ;;
@@ -1079,8 +1074,8 @@ build() {
         local favorites=() waiting=() drafts=() monitoring=() review=() others=() rest=() st j key
         for ((i = 0; i < ${#L_id[@]}; i++)); do
           if ((L_fav[i])); then favorites+=("$i")
-          elif [ "${L_state[i]}" = asking ] || { [ "$AUTO" != on ] && [ "${L_state[i]}" = done ]; }; then waiting+=("$i")
-          elif [ "$AUTO:$GROUP" = on:state ]; then
+          elif [[ ${L_display[i]} = asking || ${L_display[i]} = failed ]] || { [ "$AUTO:$GROUP" = off:workspace ] && [ "${L_state[i]}" = done ]; }; then waiting+=("$i")
+          elif [ "$GROUP" = state ]; then
             lane_priority "$i"
             case $lane_group in
               monitoring) monitoring+=("$i") ;;
@@ -1363,10 +1358,14 @@ row() { # row <item> <width> → $line (and $plain, its length on screen)
       [ -z "${L_route[ref]}" ] || workspace+=" → ${L_route[ref]}"
       style "${L_state[ref]}" "${L_urgent[ref]}"
       age "${L_since[ref]}"
-      case ${L_state[ref]} in asking) st="asking${a:+ $a}" stc=$colour ;; done) st="done${a:+ $a}" stc=$GREEN ;; esac
-      if [ "${L_state[ref]}" = done ] && [[ ${L_activity[ref]} == *Failed ]]; then
-        glyph='✗' colour=$RED st="failed${a:+ $a}" stc=$RED
-      fi
+      case ${L_display[ref]} in
+        asking) st="asking${a:+ $a}" stc=$colour ;;
+        failed) glyph='✗' colour=$RED st="failed · unread" stc=$RED ;;
+        monitoring)
+          if [ "${L_state[ref]}" = done ]; then st='unread · monitoring' stc=$BLUE
+          else glyph='◉' colour=$BLUE st="monitoring${a:+ $a}" stc=$BLUE; fi ;;
+        done) st="done${a:+ $a}" stc=$GREEN ;;
+      esac
       if [ "$view" = usage ] && [ "$mode" = browse ]; then # the columns of the header above
         local tw ta c="${U_cost[ref]-}" p="${U_pct[ref]-}" k="${U_cache[ref]-}" cc='—'
         [ -n "$c" ] && cc="\$$c"
@@ -1847,7 +1846,7 @@ draw_help() {
   fi
   local key_help=(
     'type:find lanes, workspaces, actions, commands (in a plugin view, what it lists)' ':an action and a lane, like «rename ait», put that action first' \
-    'F1 F2:filter requests or unread results in Lanes (search empty)' \
+    'F1 F2:filter Needs you or Unread in Lanes (search empty)' \
     '//text:search the lanes'"'"' output (⏎)' \
     "ctrl-$nav_down ctrl-$nav_up:down, up (the arrows too)" '⏎:go to the lane · switch to the workspace · open a plugin row · run' \
     'tab shift-tab:next and previous tab (Lanes, Settings, Plugins)' '→:everything you can do with what is under the cursor' \
@@ -1967,7 +1966,12 @@ draw() {
   clock
   spin_at=()
   for ((i = 0; i < ${#L_id[@]}; i++)); do
-    case ${L_state[i]} in asking) c_ask=$((c_ask + 1)) ;; done) c_done=$((c_done + 1)) ;; working) c_work=$((c_work + 1)) ;; *) c_idle=$((c_idle + 1)) ;; esac
+    [ "${L_state[i]}" != done ] || c_done=$((c_done + 1))
+    case ${L_display[i]} in
+      asking | failed) c_ask=$((c_ask + 1)) ;;
+      working | monitoring) c_work=$((c_work + 1)) ;;
+      idle | draft) c_idle=$((c_idle + 1)) ;;
+    esac
   done
   # Top: primary tabs and context for the selected view.
   local tabs tl=0 v vl primary right='' counts='' count_width=0
@@ -2854,14 +2858,17 @@ while :; do
   case $k in
     F1 | F2)
       if [ "$mode:$view:$query" = browse:lanes: ]; then
-        if [ "$k" = F1 ]; then filter=asking filter_event=filter-needs-you; else filter=done filter_event=filter-unread; fi
-        case " ${L_state[*]} " in
-          *" $filter "*)
+        if [ "$k" = F1 ]; then filter=needs-you filter_event=filter-needs-you; else filter=done filter_event=filter-unread; fi
+        for ((i = 0; i < ${#L_id[@]}; i++)); do
+          lane_priority "$i"
+          if [[ ${L_state[i]} = "$filter" || $lane_group = "$filter" ]]; then
             query="state:$filter" search_started=$SECONDS cur_sig='' auto_pick=1 top=0
             feature_use "$filter_event"
             feature_use lane-search
-            build; peek ;;
-        esac
+            build; peek
+            break
+          fi
+        done
       fi
       continue ;;
     DOWN) step 1; continue ;;

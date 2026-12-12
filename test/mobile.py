@@ -132,7 +132,7 @@ def check_push_recovery(directory):
     endpoint = subscription["endpoint"]
     args = SimpleNamespace(workspace=None, root=[], exact_root=[])
     row = dict(id="%1", server="42:100", pane_pid="480", since=101,
-               state="asking", draft=False, failed=False, monitoring=False, request="101.11")
+               state="asking", display_state="asking", unread=False, failed=False, monitoring=False, request="101.11")
     file = Path(directory) / "subscriptions.json"
     file.write_text(json.dumps({endpoint: subscription}))
     delivered = []
@@ -179,7 +179,7 @@ def check_push_recovery(directory):
         assert fresh.test(subscription) == "accepted"
         assert delivered[-1]["tag"] == "pitwall-test" and delivered[-1]["path"] == "/?alerts=1"
         assert fresh.test(subscription) == "wait"
-        row.update(state="done", favorite=True, review="101:1")
+        row.update(state="done", display_state="monitoring", unread=True, monitoring=True, favorite=True, review="101:1")
         fresh.watch_once(args, {})
         assert len(delivered) == 4, "completion alerts are opt-in"
         settings = {"subscription": subscription, "favoriteCompletions": True}
@@ -768,9 +768,10 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             tmux("set", "-p", "-t", sibling, "@pitwall_state", "done")
             assert review("123:0") == 409
             tmux("set", "-p", "-t", pane, "@pitwall_state", "done")
+            tmux("set", "-p", "-t", pane, "@pitwall_monitors", "1")
             data = json.loads(get(port, "/api/snapshot", authorized)[1])
             unread_lane = next(lane for lane in data["lanes"] if lane["terminal"] == target)
-            assert unread_lane["state"] == "done" and unread_lane["unread"] is True
+            assert unread_lane["state"] == "monitoring" and unread_lane["unread"] and unread_lane["monitoring"]
             revision = unread_lane["review"]
             assert revision == "123:0", revision
             tmux("set", "-p", "-t", pane, "@pitwall_review_generation", "1")
@@ -793,10 +794,12 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert review("123:1") == 409
             after_review = json.loads(get(port, "/api/snapshot", authorized)[1])
             seen = next(lane for lane in after_review["lanes"] if lane["terminal"] == target)
+            assert seen["state"] == "monitoring" and seen["monitoring"]
             assert seen["unread"] is False and seen["result"]["id"] == "123:1" and seen["result"]["reviewedAt"]
             assert tmux("display", "-p", "-t", pane, "#{@pitwall_state} #{@pitwall_reviewed}") == "idle 1"
             assert tmux("display", "-p", "-t", sibling, "#{@pitwall_state}") == "done"
             tmux("kill-pane", "-t", sibling)
+            tmux("set", "-pu", "-t", pane, "@pitwall_monitors")
             hook_env = dict(env, TMUX_PANE=pane)
             hook_input = json.dumps({"session_id": "review-qa", "cwd": str(allowed)})
             tmux("set", "-p", "-t", pane, "@pitwall_session", "review-qa")
@@ -810,7 +813,11 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert next_result["result"]["reviewedAt"] is None
             next_id, next_conversation = next_result["result"]["id"], next_result["conversation"]
             assert complete_result("123:1", conversation=next_conversation) == 409
-            assert review(next_id) == 204, "a stale review must leave the new result unread"
+            still_unread = next(lane for lane in json.loads(get(port, "/api/snapshot", authorized)[1])["lanes"]
+                                if lane["terminal"] == target)
+            assert still_unread["unread"] and still_unread["result"]["id"] == next_id
+            assert still_unread["result"]["reviewedAt"] is None
+            assert review(next_id) == 204
             acknowledged = next(lane for lane in json.loads(get(port, "/api/snapshot", authorized)[1])["lanes"]
                                 if lane["terminal"] == target)
             assert not acknowledged["unread"] and acknowledged["result"]["id"] == next_id

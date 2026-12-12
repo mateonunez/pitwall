@@ -992,7 +992,7 @@ keys F1
 until_screen '❯ inbox▏'
 esc
 keys F1
-until_screen '❯ state:asking▏' && until_screen '◆ delta' && eq "F1 finds requests across workspaces" "$(lanes_shown)" 2
+until_screen '❯ state:needs-you▏' && until_screen '◆ delta' && eq "F1 finds requests across workspaces" "$(lanes_shown)" 2
 until_screen 'Approve the fixture?'
 eq "Lanes ignores an old queued handoff and preserves its note" \
   "$(screen | grep -cE '^[^│]*(HANDOFFS|lab/gamma)[^│]*│') $(cat "$archive/a1000000000000000000000000000000.md")" "0 Saved before the update"
@@ -1702,7 +1702,7 @@ for bucket in needs-you monitoring review idle; do
   ORDER_FIXTURES="$ORDER_FIXTURES $pane"
   case $bucket in
     needs-you) lane "$pane" asking ;;
-    monitoring) lane "$pane" idle; $B set -p -t "$pane" @pitwall_monitors 1 ;;
+    monitoring) lane "$pane" done; $B set -p -t "$pane" @pitwall_monitors 1 ;;
     review) lane "$pane" done ;;
     idle) lane "$pane" idle ;;
   esac
@@ -1725,6 +1725,13 @@ dashboard_priority() {
   screen | awk -F '│' '{ sub(/^ +/, "", $1); sub(/ +$/, "", $1) } $1 ~ /^(WAITING FOR YOU|WORKING|MONITORING|REVIEW|DRAFTS|IDLE|PITWALL-IDLE)$/ { print $1 }' | paste -sd ' ' -
 }
 eq "grouping by state uses the workspace priority" "$(dashboard_priority)" 'WAITING FOR YOU WORKING MONITORING REVIEW DRAFTS IDLE'
+eq "a monitored result is visibly unread in the dashboard"   "$(screen | grep -c '✓ order-monitoring .*unread · monitoring')" 1
+keys F2
+until_screen '❯ state:done▏'
+eq "Unread includes both ordinary and monitored results"   "$(screen | grep -cE '✓ order-(monitoring|review) ')" 2
+esc
+until_screen 'DRAFTS'
+
 draft_row=$(screen | awk '{ sub(/│.*/, "") } /^ +DRAFTS / { section = "drafts" } /native-input/ && section == "drafts" { print; exit }')
 eq "the Drafts heading replaces the repeated row badge" "$(printf '%s\n' "$draft_row" | grep -c '^▌.*native-input .*codex')" 1
 eq "the Drafts row omits repeated draft metadata" "$(printf '%s\n' "$draft_row" | grep -ci draft)" 0

@@ -64,11 +64,16 @@ EOF
 # rank state session window pane-id since harness title transcript session-id urgent folder question choices favorite managed labels draft activity accent deferred-route. JSON also uses the tmux window id and project origin.
 lanes() (
   workspace=${1:-} roots=${2:-} exact_roots=${4:-} extra='' unique_panes=0
+  draft="#{?#{&&:#{==:#{@pitwall_automanaged},on},$DRAFT_KIND},#{?#{==:#{@pitwall_managed_bucket},draft},workspace,pane},-}"
+  effective='#{E:@pitwall-state-fmt}'
+  idle="#{==:$effective,idle}"
+  # Presentation precedence. Result eligibility remains tied to the effective state.
+  display="#{?$FAILED_UNREAD,failed,#{?#{&&:#{||:$REVIEW_UNREAD,$idle},$ACTIVITY_MONITOR},monitoring,#{?#{!=:$draft,-},draft,$effective}}}"
   case ${3:-} in
-    --json) extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}$TAB#{pane_pid}$TAB#{@pitwall_request}$TAB$REVIEW_REVISION$TAB$RESULT_REVISION$TAB$RESULT_OUTCOME$TAB$RESULT_REVIEWED" ;;
+    --json) extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}$TAB#{pane_pid}$TAB#{@pitwall_request}$TAB$REVIEW_REVISION$TAB$RESULT_REVISION$TAB$RESULT_OUTCOME$TAB$RESULT_REVIEWED$TAB$display" ;;
     --dashboard)
       unique_panes=1
-      extra="$TAB#{?#{==:#{E:@pitwall-state-fmt},asking},#{?#{@pitwall_request},#{@pitwall_request},-},#{?#{@pitwall_review_generation},#{@pitwall_review_generation},-}}" ;;
+      extra="$TAB#{?#{==:#{E:@pitwall-state-fmt},asking},#{?#{@pitwall_request},#{@pitwall_request},-},#{?#{@pitwall_review_generation},#{@pitwall_review_generation},-}}$TAB$display" ;;
   esac
   if [ -n "$workspace" ]; then set -- -s -t "=$workspace"; else set -- -a; fi
   fmt=$(tmux show -gqv @pitwall-state-fmt)
@@ -168,7 +173,7 @@ cmd_ls() {
       ref = scoped ? $5 : "@" NR
       activity = $19; sub(/ $/, "", activity)
       if (json == "--json")
-        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s,\"pane_pid\":%s,\"request\":%s,\"review\":%s,\"result\":%s,\"result_outcome\":%s,\"result_reviewed_at\":%s%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24), q($25), ($2 == "asking" && $26 != "" ? q($26) : "null"), ($2 == "done" ? q($27) : "null"), ($28 != "" ? q($28) : "null"), ($28 != "" ? q($29) : "null"), ($30 ~ /^[0-9]+$/ ? $30 : "null"), (agent_session ? ",\"agent_session\":" q($10) : "")
+        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s,\"pane_pid\":%s,\"request\":%s,\"review\":%s,\"result\":%s,\"result_outcome\":%s,\"result_reviewed_at\":%s,\"display_state\":%s,\"unread\":%s%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24), q($25), ($2 == "asking" && $26 != "" ? q($26) : "null"), ($2 == "done" ? q($27) : "null"), ($28 != "" ? q($28) : "null"), ($28 != "" ? q($29) : "null"), ($30 ~ /^[0-9]+$/ ? $30 : "null"), q($31), ($2 == "done" ? "true" : "false"), (agent_session ? ",\"agent_session\":" q($10) : "")
       else
         printf "%-3s %-22s %-8s %4s  %-7s %s%s\n", ref, $3 "/" $4, $2, age($6), $7, (activity == "" ? "" : "[" activity "] "), ($2 == "asking" && $13 != "" ? $13 "  " $14 : t)
     }

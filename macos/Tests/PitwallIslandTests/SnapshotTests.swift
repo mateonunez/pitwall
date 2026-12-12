@@ -18,19 +18,22 @@ import Testing
 
 @Test func reportsAttentionAndRunningSessionsInOrder() throws {
     let rows = [
-        ("idle", false, false), ("gone", false, false), ("done", true, false),
-        ("working", false, false), ("done", false, true), ("asking", false, false),
+        ("idle", "idle", false, false), ("gone", "gone", false, false),
+        ("done", "monitoring", true, true), ("working", "working", false, false),
+        ("done", "failed", true, true), ("asking", "asking", false, false),
     ]
     let json: [[String: Any]] = rows.enumerated().map { index, row in
-        ["id": "%\(index)", "state": row.0, "monitoring": row.1, "failed": row.2,
+        ["id": "%\(index)", "state": row.0, "display_state": row.1, "unread": row.2, "monitoring": row.3,
          "session": "studio", "window": "build", "harness": "codex", "task": "Review changes"]
     }
     let lanes = try JSONDecoder().decode([Lane].self, from: JSONSerialization.data(withJSONObject: json))
-    let snapshot = PitwallSnapshot(lanes: lanes, quotas: [], server: nil)
+    let snapshot = PitwallSnapshot(lanes: lanes + [lanes[2]], quotas: [], server: nil)
 
     #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
     #expect(snapshot.attention == 2)
     #expect(snapshot.active == 2)
+    #expect(IslandModel.Scope.needsYou.includes(.lane(lanes[4])))
+    #expect(IslandModel.Scope.review.includes(.lane(lanes[2])))
     #expect(snapshot.sessions.filter(\.isUnread).compactMap(\.statusTitle) == ["Failed · Unread", "Unread · Monitoring"])
     let acknowledged = Lane(id: "%6", state: "idle", session: "studio", window: "build",
                             harness: "codex", task: "Review changes", monitoring: nil, failed: true)

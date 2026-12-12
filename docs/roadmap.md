@@ -59,6 +59,8 @@ The draft starts with the inventory contract. Each MVP leaves a usable slice and
 
 MVP 1 uses the running Codex App Server and the existing web request and stream lifecycle. The synthetic runtime check covers Working, Waiting, Idle, scope and socket recovery. Its [CLI capture](../preview/pitwall-codex-native-cli.png) and [mobile web capture](../preview/pitwall-codex-native-web.png) show the waiting state with tmux absent. The process-ownership decision stays at the terminal-backend checkpoint.
 
+MVP 2 makes the tmux read boundary the source of display state, unread and monitoring for all four workspace views. The web and iPhone Unread filter puts the same results under one count. The review queue still uses the completion identity and its separate acknowledgement. Synthetic captures show the [desktop workspace](../preview/pitwall-shared-state-desktop.png), [mobile web Unread](../preview/pitwall-shared-state-mobile.png) and [Island Unread](../preview/pitwall-shared-state-island.png).
+
 Keep the Notables and checkpoint evidence in the PR description. Each ACK identifies the tested commit, commands or CI run, result and remaining limits. Record runtime or device evidence separately from CI. Evaluate the alternative terminal backend after the shared contract has been proven on the current one.
 
 ## Other work

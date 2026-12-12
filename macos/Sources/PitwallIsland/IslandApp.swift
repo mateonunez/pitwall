@@ -592,7 +592,7 @@ final class IslandModel: ObservableObject {
         func includes(_ item: WorkspaceItem) -> Bool {
             switch self {
             case .all, .recover, .archive: true
-            case .needsYou: item.lane?.state == "asking"
+            case .needsYou: item.lane?.needsAttention == true
             case .review: item.lane?.isUnread == true
             }
         }

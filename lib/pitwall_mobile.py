@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
-from pitwall_tmux import lane_state, read_lanes
+from pitwall_tmux import read_lanes
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -197,7 +197,7 @@ def snapshot(args, env):
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        state = lane_state(row)
+        state = row["display_state"]
         if state in STATES:
             lane = {
                 "name": row["window"][:100],
@@ -205,7 +205,7 @@ def snapshot(args, env):
                 "workspace": row["session"][:100],
                 "project": row["origin"] or row["session"],
                 "state": state,
-                "unread": row["state"] == "done",
+                "unread": row["unread"],
                 "since": row["since"],
                 "urgent": state == "asking" and row["urgent"],
                 "monitoring": row["monitoring"],
@@ -221,7 +221,7 @@ def snapshot(args, env):
                     lane["request"] = request_revision(row)
                     if row["question"]:
                         lane["question"] = row["question"]
-                if state in ("done", "failed") and row["review"]:
+                if row["unread"] and row["review"]:
                     lane["review"] = row["review"]
             lanes.append(lane)
     now = int(time.time())
@@ -242,7 +242,7 @@ def snapshot(args, env):
 def scoped_lane(args, env, target, conversation=None):
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     for row in rows:
-        if terminal_target(row) == target and lane_state(row) in STATES:
+        if terminal_target(row) == target and row["display_state"] in STATES:
             if conversation is not None and conversation_id(row) != conversation:
                 raise ValueError("The agent session changed")
             return row
@@ -473,7 +473,7 @@ def launch_progress(args, env, request):
     panes = {fields[0] for line in markers.splitlines() if len(fields := line.split("\t")) == 3
              and fields[2] == f"{request}:{fields[1]}"}
     for row in read_lanes(args.workspace, args.root, args.exact_root, env):
-        if row["id"] in panes and row["agent_session"] and lane_state(row) in STATES:
+        if row["id"] in panes and row["agent_session"] and row["display_state"] in STATES:
             return {"state": "ready", "terminal": terminal_target(row), "conversation": conversation_id(row)}
     return {"state": "starting" if panes else "unconfirmed"}
 
@@ -487,7 +487,7 @@ def lane_changed(env, *window):
 
 def mark_read(args, env, target, revision):
     row = scoped_lane(args, env, target)
-    if lane_state(row) not in ("done", "failed") or row["review"] != revision:
+    if not row["unread"] or row["review"] != revision:
         raise ValueError("Review has changed")
     pane = row["id"]
     in_pane(args, env, row, f"set -p -t {pane} @pitwall_state idle; "
@@ -1075,7 +1075,7 @@ def unread_completions(rows):
     return {
         f'{terminal_target(row)}/{row["review"]}': terminal_target(row)
         for row in rows
-        if lane_state(row) == "done" and row["pane_pid"] and row.get("review")
+        if row["unread"] and not row["failed"] and row["pane_pid"] and row.get("review")
     }
 
 
@@ -1249,7 +1249,7 @@ class AttentionPush:
         rows = read_lanes(args.workspace, args.root, args.exact_root, env)
         waiting = {}
         for row in rows:
-            if lane_state(row) == "asking" and row["pane_pid"]:
+            if row["display_state"] == "asking" and row["pane_pid"]:
                 target = terminal_target(row)
                 waiting[f'{target}/{request_revision(row)}'] = target
         completions = {}

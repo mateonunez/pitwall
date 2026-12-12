@@ -8,7 +8,7 @@ If the Mac stops responding, the app keeps the last lane list visible while it r
 
 Tap **New agent** to search the Mac's available projects and agents. After the agent checks in, **Open terminal** opens its output. An optional first prompt is available in **Reply**.
 
-Use **Find lanes** to search by lane name, project, workspace, agent, or status. You can combine search with a filter such as **Needs you** or **Favorites**. The app keeps your search and filter when you return from a terminal.
+Use **Find lanes** to search by lane name, project, workspace, agent, or status. You can combine search with a filter such as **Needs you** or **Favorites**. The app keeps your search and filter when you return from a terminal. **Unread** includes completed work with a background watcher, shown as **Unread · Monitoring**. **Review** opens the shared web queue. A result stays in **To review** until you mark that result reviewed.
 
 1. Run [Pitwall mobile with Tailscale Serve](../../README.md#use-pitwall-on-mobile). Open its HTTPS address on the phone to verify access.
 2. With Node 22.13+ on the 22 line, 24.3+ on the 24 line, or 26 or newer, install dependencies in this directory and give the development build that exact HTTPS origin.

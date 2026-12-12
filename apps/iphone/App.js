@@ -111,10 +111,10 @@ function Dashboard() {
     ] : []),
   ];
   const matches = findLanes(lanes, query, filter);
-  const sections = Object.entries(laneGroups).map(([key, { label, states }]) => ({
+  const sections = Object.entries(laneGroups).map(([key, { label }]) => ({
     key,
     title: label,
-    data: lanesInGroup(matches, states),
+    data: lanesInGroup(matches, key, filter),
   })).filter((section) => section.data.length);
   const statusColor = online === null ? theme.muted : online ? theme.success : theme.brandText;
 
