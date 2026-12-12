@@ -93,6 +93,7 @@ let workspaceFrame = 0;
 let checkedAt;
 let terminalEvents;
 let terminalLane;
+const requestChangedNotice = 'Request changed · Enable input to continue';
 let terminalNotice = '';
 let requestFlow = false;
 let reviewJob;
@@ -398,8 +399,13 @@ function display(snapshot, fresh = false) {
       selectTerminalDraft(activeLane.terminal, activeLane.conversation);
     }
     const request = controlledRequest();
-    if (request && (activeLane.state !== 'asking' || activeLane.request !== request)) {
-      previewTerminal(interruptedInputNotice() || 'Request changed · Enable input to continue');
+    const waitingForAnswer = activeLane.state === 'asking';
+    if (request && (!waitingForAnswer || activeLane.request !== request)) {
+      previewTerminal(interruptedInputNotice() || (waitingForAnswer ? requestChangedNotice : ''));
+    } else if (!waitingForAnswer && terminalNotice === requestChangedNotice) {
+      terminalEvents?.close();
+      terminalEvents = undefined;
+      previewTerminal('');
     }
     requestFlow ||= activeLane.state === 'asking';
   }
