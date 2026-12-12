@@ -10,11 +10,12 @@ import sys
 
 # Isolated Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pitwall_codex import codex_sessions
 from pitwall_desktop import desktop_threads
 from pitwall_tmux import lane_state, read_lanes
 
 
-def inventory(env):
+def inventory(env, codex_socket=None):
     sources = {"tmux": "unavailable", "codex-desktop": "unsupported"}
     sessions = []
     try:
@@ -54,14 +55,24 @@ def inventory(env):
             sources["codex-desktop"] = "available"
         except (OSError, subprocess.SubprocessError, RuntimeError):
             pass
+    if codex_socket is not None:
+        sources["codex-app-server"] = "unavailable"
+        try:
+            sessions.extend(session for session, _ in codex_sessions(codex_socket))
+            sources["codex-app-server"] = "available"
+        except (ImportError, OSError, ValueError):
+            pass
     return {"sources": sources, "sessions": sessions}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="pitwall sessions")
     parser.add_argument("--json", action="store_true", help="print the inventory as JSON")
+    parser.add_argument("--codex-socket", help="read live sessions from this local Codex App Server socket")
     args = parser.parse_args(argv)
-    snapshot = inventory(os.environ)
+    if args.codex_socket is not None and not Path(args.codex_socket).is_absolute():
+        parser.error("--codex-socket requires an absolute path.")
+    snapshot = inventory(os.environ, args.codex_socket)
     if args.json:
         print(json.dumps(snapshot))
     else:

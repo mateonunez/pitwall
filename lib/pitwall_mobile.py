@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 # Isolated Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
 from pitwall_tmux import lane_state, read_lanes
 
@@ -153,7 +154,42 @@ def bookmarks_enabled(args):
     return args.control and not (args.workspace or args.root or args.exact_root)
 
 
+def codex_snapshot(args):
+    roots = [Path(root) for root in args.root]
+    exact_roots = [Path(root) for root in args.exact_root]
+    if not roots and not exact_roots:
+        raise ValueError("A Codex workspace requires a project scope.")
+    try:
+        moved = any(root.resolve(strict=True) != root or not root.is_dir() for root in roots + exact_roots)
+    except (OSError, RuntimeError):
+        moved = True
+    if moved:
+        raise ValueError("A configured project scope has moved.")
+    lanes = []
+    for session, folder in codex_sessions(args.codex_socket):
+        if not folder.is_absolute() or session["state"] not in STATES:
+            continue
+        try:
+            folder = folder.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not folder.is_dir() or not (folder in exact_roots or any(folder.is_relative_to(root) for root in roots)):
+            continue
+        lanes.append({
+            "name": session["name"],
+            "agent": session["agent"],
+            "workspace": folder.name or "Codex",
+            "state": session["state"],
+            "conversation": recovery_key(session["agent"], session["conversation"]),
+            "unread": False,
+        })
+    return {"workspace": "Codex sessions", "updatedAt": int(time.time()), "lanes": lanes, "usage": [],
+            "control": False, "bookmarks": False}
+
+
 def snapshot(args, env):
+    if getattr(args, "codex_socket", None):
+        return codex_snapshot(args)
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     lanes = []
     seen = set()
@@ -1333,7 +1369,7 @@ def serve(args, env):
         def workspace_snapshot(self, *, reuse=False):
             nonlocal workspace_data, workspace_read_at, workspace_revision
             with workspace_lock:
-                # Nearby streams share a read. An explicit refresh always reads tmux.
+                # Nearby streams share a read. An explicit refresh always reads the selected source.
                 if not reuse or time.monotonic() - workspace_read_at > 1.25:
                     previous = workspace_data
                     workspace_data = None
@@ -1458,7 +1494,14 @@ def serve(args, env):
                 body, mime = assets[url.path]
                 self.reply(200, body, mime)
             elif self.path == "/api/health":
-                health = workspace_health(env)
+                if getattr(args, "codex_socket", None):
+                    try:
+                        self.workspace_snapshot(reuse=True)
+                        health = "ready"
+                    except SNAPSHOT_ERRORS:
+                        health = "codex-unavailable"
+                else:
+                    health = workspace_health(env)
                 self.reply(200 if health == "ready" else 503, json.dumps({"workspace": health}).encode(),
                            "application/json")
             elif url.path == "/api/snapshot" and url.query in ("", "recent=1"):
@@ -1468,7 +1511,7 @@ def serve(args, env):
                 try:
                     result = self.workspace_snapshot(reuse=bool(url.query))
                 except SNAPSHOT_ERRORS:
-                    health = workspace_health(env)
+                    health = "codex-unavailable" if getattr(args, "codex_socket", None) else workspace_health(env)
                     result = {"error": "Workspace unavailable.", "workspaceStatus": health, "uiBuild": ui_build}
                     self.reply(503, json.dumps(result).encode(), "application/json")
                 else:
@@ -1877,6 +1920,8 @@ def check_mobile(args, env):
     try:
         visible = snapshot(args, env)
     except SNAPSHOT_ERRORS:
+        if getattr(args, "codex_socket", None):
+            raise ValueError("Could not read scoped Codex sessions. Check the App Server socket and project scope.") from None
         raise ValueError("Could not read scoped lanes. Check the workspace and load Pitwall in this tmux server.") from None
     if args.tailscale_user:
         check_private_serve(args, env)
@@ -1989,6 +2034,7 @@ def main():
     parser.add_argument("--conversation", default="", help="conversation identifier from /api/snapshot")
     parser.add_argument("--json", action="store_true", help="print the configuration check as JSON")
     parser.add_argument("--socket", help="use this exact tmux socket path")
+    parser.add_argument("--codex-socket", help="serve a read-only workspace from this local Codex App Server socket")
     parser.add_argument("--workspace", help="limit to this exact tmux workspace")
     parser.add_argument("--root", action="append", default=[], help="absolute project directory (repeatable)")
     parser.add_argument("--exact-root", action="append", default=[], help="absolute working directory without descendants (repeatable)")
@@ -2000,6 +2046,12 @@ def main():
     parser.add_argument("--tailscale-user", help="require this exact Tailscale Serve login")
     parser.add_argument("--include-usage", action="store_true", help="include this server's cached account-wide limits")
     args = parser.parse_args()
+    if args.codex_socket is not None:
+        if not Path(args.codex_socket).is_absolute() or not (args.root or args.exact_root):
+            parser.error("--codex-socket requires an absolute socket path and --root or --exact-root.")
+        if any((args.socket, args.workspace, args.terminal, args.control, args.include_usage, args.push_state,
+                args.service, args.attach_projection, args.install_projection_viewer)):
+            parser.error("--codex-socket serves a read-only workspace without tmux settings or service installation.")
     if args.json and not args.check:
         parser.error("--json requires --check.")
     if args.attach_projection:
@@ -2046,10 +2098,14 @@ def main():
         if args.service in ("status", "uninstall"):
             mobile_service(args, env)
             return
-        tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
-        if not tmux_socket.startswith("/") or "," in tmux_socket:
-            parser.error("Could not identify the tmux socket.")
-        env["TMUX"] = f"{tmux_socket},0,0"
+        tmux_socket = None
+        if args.codex_socket:
+            importlib.import_module("websockets.sync.client")
+        else:
+            tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
+            if not tmux_socket.startswith("/") or "," in tmux_socket:
+                parser.error("Could not identify the tmux socket.")
+            env["TMUX"] = f"{tmux_socket},0,0"
         if args.attach_projection:
             attach_projection(args, env)
         elif args.check:
@@ -2061,6 +2117,8 @@ def main():
     except KeyboardInterrupt:
         pass
     except ImportError:
+        if args.codex_socket:
+            parser.exit(1, "pitwall mobile: install websockets in the Python environment to use --codex-socket.\n")
         parser.exit(1, "pitwall mobile: install pywebpush in the Python environment to use --push-state.\n")
     except ValueError as error:
         parser.exit(1, f"pitwall mobile: {error}\n")

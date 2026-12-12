@@ -73,6 +73,21 @@ On macOS, `pitwall desktop` lists conversations held by the local server bundled
 
 This experiment uses the Desktop process's open writer-lock files. Desktop can hold a conversation while it is idle or while another chat is selected. The list includes titles when they are available in the local Codex index. It reads no transcripts and reports no turn or approval state.
 
+#### Pilot live Codex state outside tmux
+
+Select an accessible Codex App Server Unix socket explicitly. Use a Python 3.10+ environment on your PATH and install the optional WebSocket client in that environment.
+
+```sh
+python3 -m pip install 'websockets==16.0'
+codex_socket="${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock"
+pitwall sessions --codex-socket "$codex_socket" --json
+pitwall mobile --codex-socket "$codex_socket" --root /absolute/project/path
+```
+
+The web pilot is read-only and requires a project scope. Use `--exact-root` to admit just that working directory. Terminal, review and recovery actions continue to use their existing tmux interfaces. The web samples the local App Server through the existing workspace stream. It shows a disconnected source as unavailable and reconciles on reconnect. Private Desktop sessions still use the separate presence pilot when their App Server is inaccessible.
+
+The synthetic pilot shows the same waiting conversation in the [CLI](preview/pitwall-codex-native-cli.png) and the [scoped mobile web view](preview/pitwall-codex-native-web.png).
+
 ### Use Pitwall on mobile
 
 [Watch the mobile walkthrough (MP4)](preview/pitwall-mobile.mp4). It follows a request from the workspace to the terminal, then opens a result and its diff. The walkthrough uses an isolated workspace with synthetic data.
@@ -486,7 +501,7 @@ The diagram below shows the current tmux-backed workspace. The [target architect
 
 The hook runs next to your agents' other hooks on every tool call, so it stays in plain `sh` and makes two tmux calls when nothing changed. Drawing is tmux format strings reading pane options: no process starts per redraw. Each agent session leaves a small record in `~/.local/state/pitwall/lanes/` so restore knows what to bring back.
 
-Island reads tmux metadata directly and uses the CLI for lane snapshots and actions. The optional web service uses the same CLI for lane snapshots and talks to the tmux socket for terminal output and input. The diagram shows an example of a macOS user LaunchAgent supervising the web service on a configured port. The service needs the Mac and tmux server to be running, and remote access also needs Tailscale.
+Island reads tmux metadata directly and uses the CLI for lane snapshots and actions. The default web workspace uses the same CLI for lane snapshots and talks to the tmux socket for terminal output and input. The diagram shows a macOS user LaunchAgent supervising that workspace. The opt-in Codex pilot connects directly to a local App Server and can run without tmux. Remote access uses Tailscale.
 
 Codex can run its hooks from a shared daemon and Hermes from its gateway. I look for the session ID on a pane and, for Hermes, in the terminal's session record before falling back to the session folder. Codex thread titles can distinguish agents in the same folder. If the match is still ambiguous, the lanes keep their previous state. The words I use are in [CONTEXT.md](CONTEXT.md).
 

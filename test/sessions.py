@@ -4,8 +4,11 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,6 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = runpy.run_path(str(ROOT / "lib/pitwall_desktop.py"))
 INVENTORY = runpy.run_path(str(ROOT / "lib/pitwall_sessions.py"))["inventory"]
+MOBILE = runpy.run_path(str(ROOT / "lib/pitwall_mobile.py"))
 THREAD = "00000000-0000-7000-8000-000000000001"
 STALE = "00000000-0000-7000-8000-000000000002"
 APP = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
@@ -135,6 +139,97 @@ class Inventory(unittest.TestCase):
         ):
             result = INVENTORY({})
         self.assertEqual(result, {"sources": {"tmux": "available", "codex-desktop": "unsupported"}, "sessions": []})
+
+
+class NativeCodex(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.project = root / "approved"
+        self.project.mkdir()
+        self.nested = self.project / "nested"
+        self.nested.mkdir()
+        outside = root / "approved-other"
+        outside.mkdir()
+        self.escape = self.project / "alias"
+        self.escape.symlink_to(outside, target_is_directory=True)
+        self.sock = root / "app-server.sock"
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.sock))
+        self.threads = {
+            "fixture-0": dict(cwd=str(self.project), status={"type": "active", "activeFlags": ["waitingOnUserInput"]}),
+            "fixture-1": dict(cwd=str(self.nested), status={"type": "idle"}),
+            "fixture-2": dict(cwd=str(self.escape), status={"type": "active"}),
+            "fixture-3": dict(cwd=str(self.project), status={"type": "notLoaded"}),
+        }
+        self.addCleanup(patch.stopall)
+        patch.dict(sys.modules, {
+            "websockets.exceptions": SimpleNamespace(WebSocketException=ConnectionError),
+            "websockets.sync.client": SimpleNamespace(unix_connect=self.connect),
+        }).start()
+
+    def connect(self, **args):
+        self.assertEqual(args["path"], str(self.sock))
+        pending = []
+
+        def send(raw):
+            request = json.loads(raw)
+            method = request["method"]
+            if method == "initialized":
+                return
+            params = request["params"]
+            if method == "initialize":
+                result = {}
+            elif method == "thread/loaded/list":
+                if params.get("cursor"):
+                    self.assertEqual(params["cursor"], "more")
+                    result = {"data": ["fixture-0", "fixture-2", "fixture-3"]}
+                else:
+                    result = {"data": ["fixture-0", "fixture-1"], "nextCursor": "more"}
+            else:
+                self.assertEqual(method, "thread/read")
+                self.assertIs(params["includeTurns"], False)
+                key = params["threadId"]
+                result = {"thread": {"id": key, "name": "Fixture", "preview": "private text", **self.threads[key]}}
+            pending.append(json.dumps({"id": request["id"], "result": result}))
+
+        def recv(timeout):
+            self.assertGreater(timeout, 0)
+            return pending.pop(0)
+
+        return contextlib.nullcontext(SimpleNamespace(send=send, recv=recv))
+
+    def test_scoped_web_and_cli_read_the_same_state_without_terminal_access(self):
+        with patch("sys.platform", "linux"), patch.dict(INVENTORY.__globals__, read_lanes=Mock(side_effect=OSError)):
+            cli = INVENTORY({}, str(self.sock))
+        self.assertEqual(cli["sources"]["codex-app-server"], "available")
+        self.assertEqual([row["state"] for row in cli["sessions"]], ["asking", "idle", "working"])
+        self.assertNotIn("private text", json.dumps(cli))
+
+        args = SimpleNamespace(codex_socket=str(self.sock), root=[str(self.project)], exact_root=[])
+        web = MOBILE["snapshot"](args, {})
+        self.assertEqual([row["state"] for row in web["lanes"]], ["asking", "idle"])
+        self.assertEqual([row["conversation"] for row in web["lanes"]],
+                         [MOBILE["recovery_key"]("codex", row["id"]) for row in cli["sessions"][:2]])
+        self.assertFalse(web["control"])
+        self.assertTrue(all("terminal" not in row and not row["unread"] for row in web["lanes"]))
+        for value in ("private text", str(self.project), "fixture-0"):
+            self.assertNotIn(value, json.dumps(web))
+        exact = MOBILE["snapshot"](SimpleNamespace(codex_socket=str(self.sock), root=[],
+                                                    exact_root=[str(self.project)]), {})
+        self.assertEqual([row["state"] for row in exact["lanes"]], ["asking"])
+
+    def test_web_requires_a_project_scope_and_rejects_terminal_controls(self):
+        for flags, problem in (
+            ([], "requires an absolute socket path and --root"),
+            (["--root", str(self.project), "--control"], "read-only workspace"),
+        ):
+            result = subprocess.run([str(ROOT / "bin/pitwall"), "mobile", "--codex-socket", str(self.sock), *flags],
+                                    text=True, capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(problem, result.stderr)
 
 
 if __name__ == "__main__":

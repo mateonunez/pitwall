@@ -18,6 +18,8 @@ The core owns conversation identity, lifecycle, review and recovery. Terminal ba
 
 Two sources can contribute observations of the same conversation. The current inventory returns both observations and their correlation key. An action stays tied to the observation that owns its execution target. The Desktop pilot discovers presence through local writer locks. It cannot determine whether a turn is active or waiting. The tmux source shares its display-state mapping with the existing mobile service. `pitwall ls --json` and the current web payload keep their existing shapes.
 
+The opt-in `codex-app-server` source samples loaded-thread metadata over an explicit local Unix socket. Idle and active states map to `idle` and `working`. Either native wait flag maps to `asking`. A system error maps to `failed`. This pilot does not infer a review result from an idle snapshot. The scoped web pilot publishes the same display state under a stable, opaque conversation key.
+
 ## Lifecycle and review
 
 This is the migration contract for the first native session pilot. The live pane contract in [Lane state](lane-state.md) applies to today’s consumers.

@@ -57,6 +57,8 @@ The draft starts with the inventory contract. Each MVP leaves a usable slice and
 | **MVP 2 · Readers and review** | Matching state and counts across web, iPhone, Island and tmux. Verify a stale acknowledgement leaves the newer result unread. Refresh the corresponding docs and captures. |
 | **MVP 3 · Safe actions and recovery** | Reused-pane, expired-approval, uncertain-input and older-bookmark checks. Report the exact paths exercised and record any device acceptance still pending. |
 
+MVP 1 uses the running Codex App Server and the existing web request and stream lifecycle. The synthetic runtime check covers Working, Waiting, Idle, scope and socket recovery. Its [CLI capture](../preview/pitwall-codex-native-cli.png) and [mobile web capture](../preview/pitwall-codex-native-web.png) show the waiting state with tmux absent. The process-ownership decision stays at the terminal-backend checkpoint.
+
 Keep the Notables and checkpoint evidence in the PR description. Each ACK identifies the tested commit, commands or CI run, result and remaining limits. Record runtime or device evidence separately from CI. Evaluate the alternative terminal backend after the shared contract has been proven on the current one.
 
 ## Other work

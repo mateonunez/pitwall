@@ -18,7 +18,7 @@ usage() {
 pitwall: see and steer coding agents from tmux
 
   pitwall ls [--json] [--workspace NAME] [--root DIR ...]  list lanes, optionally within one workspace and directory roots
-  pitwall sessions [--json]          list local agent sessions across available sources
+  pitwall sessions [--json] [--codex-socket PATH]  list local agent sessions across available sources
   pitwall desktop [--json | open ID]  find and open local Codex Desktop conversations on macOS
   pitwall peek @N [lines]   the last lines of a lane
   pitwall go @N             jump to a lane

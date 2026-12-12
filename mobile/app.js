@@ -753,6 +753,7 @@ async function refresh({ recent = false } = {}) {
       const detail = {
         'tmux-unavailable': 'tmux unavailable',
         'pitwall-not-loaded': 'Pitwall not loaded in tmux',
+        'codex-unavailable': 'Codex App Server unavailable',
       }[workspaceStatus];
       if (!workspaceStreamIsFresh()) status('offline', detail);
       return;
