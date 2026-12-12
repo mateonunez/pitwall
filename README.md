@@ -145,13 +145,16 @@ Use **View → Find output** to search recent history. **Copy private link** and
 
 With control enabled, **New agent** lists the directories of live lanes, registered recipes and configured roots in this server's scope. Search by project name, workspace or path. Select a project and one of the supported agents discovered on the Mac. `pitwall agents --json` uses the same lookup against the selected tmux server's PATH. An inactive project's workspace is created when you start the agent. Its recipe commands are left for `pitwall up`.
 
-A start stays pending until the agent checks in. Use **Check start** after a reload or lost connection. An optional first prompt stays as a local draft and appears in **Reply** when you open the confirmed terminal. You control when to insert and send it.
+A start stays pending until the agent checks in. Use **Check start** after a reload or lost connection. For tmux, **Prompt draft** appears in **Reply** when you open the confirmed terminal. For Local PTY, **Start with prompt** submits the first turn when Codex starts.
 
 With control enabled, **Saved agents** lists inactive sessions in the server's allowed scope, including sessions whose tmux slot has since been reused. Search by lane, workspace or agent and use the last saved date to tell similar entries apart. **Resume** checks the record you selected and opens a new tab in its workspace. The same archive is available in the tmux dashboard under **Find a saved agent** and in Island under **Archive**. Use **View → New agent here** inside a terminal to start another agent in that lane's current folder and workspace.
 
 If the connection drops during **Start agent** or **Resume**, the panel checks the original request's receipt. Unconfirmed requests stay available after a reload in the same browser tab and when reopening the native iPhone app. Open **New agent** from the original lane or reopen **Saved agents**, then choose **Check status**. Checking a receipt leaves the terminal state untouched. Pitwall keeps the most recent 128 receipts for agent actions and draft insertions per mobile configuration on the Mac, including after a web service restart. If a launch receipt stays uncertain, check the workspace before choosing **Clear check** and starting again.
 
 After **Resume** is accepted, **Check lane** looks for a matching SessionStart from Codex, Claude or Hermes. Once the same session reconnects, **Open terminal** opens its pane in read-only mode. For harnesses without confirmation, use the workspace to inspect the result.
+
+To try Codex outside tmux, enable the [local PTY backend](docs/core-contract.md#local-pty-trial).
+Then select **Local PTY** under **New agent → Terminal**.
 
 Open a lane from **Unread** and use **Mark as read** after checking its output. The filter includes failed results across the selected workspaces. With `--control`, the action acknowledges that result on the Mac. If the result changes during acknowledgement, the newer one stays unread.
 

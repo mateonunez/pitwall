@@ -32,7 +32,7 @@ export function laneStateLabel(lane) {
   return state;
 }
 
-export function laneRow(lane, expanded, openTerminal, favorite, pending) {
+export function laneRow(lane, expanded, openTerminal, favorite, pending, resume) {
   const row = element('li', '', 'lane');
   row.dataset.lane = laneKey(lane);
   const title = element('span', '', 'lane-copy');
@@ -90,6 +90,14 @@ export function laneRow(lane, expanded, openTerminal, favorite, pending) {
     icon.setAttribute('aria-hidden', 'true');
     button.append(icon);
     button.addEventListener('click', () => openTerminal(lane));
+    row.append(button);
+  } else if (lane.resume && resume) {
+    row.classList.add('has-terminal');
+    const button = element('button', 'Resume', 'control');
+    button.type = 'button';
+    button.dataset.action = 'resume';
+    button.setAttribute('aria-label', `Resume ${lane.name}`);
+    button.addEventListener('click', () => resume(lane));
     row.append(button);
   }
 

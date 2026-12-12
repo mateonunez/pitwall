@@ -102,7 +102,13 @@ let staleReview;
 let reviewNotice = '';
 const pendingFavorites = new Set();
 const receipts = createReceiptStore(embedded || embeddedRecovery || embeddedLaunch);
-const openProjectLaunch = projectLaunch(receipts, {
+
+function previewConversationMatches(lane, conversation) {
+  // A local terminal link can be created before the first Codex event supplies an ID.
+  return (lane.conversation ?? '') === conversation || (lane.backend === 'pty' && conversation === '');
+}
+
+const launchAgent = projectLaunch(receipts, {
   embedded: embeddedLaunch,
   async openTerminal({ terminal: target, conversation }, commit) {
     if (embeddedLaunch) {
@@ -110,7 +116,7 @@ const openProjectLaunch = projectLaunch(receipts, {
       return;
     }
     await refresh();
-    const lane = latest?.lanes.find((item) => item.terminal === target && item.conversation === conversation);
+    const lane = latest?.lanes.find((item) => item.terminal === target && previewConversationMatches(item, conversation));
     if (!lane) throw new Error('Agent no longer available');
     if (commit()) openTerminal(lane, { preview: true });
   },
@@ -253,6 +259,7 @@ function displayLanes() {
           openTerminal,
           latest.control && lane.terminal ? setFavorite : null,
           pendingFavorites.has(lane.terminal),
+          launchAgent.resume,
         ),
       ),
     );
@@ -265,8 +272,8 @@ function displayLanes() {
 
 function showTerminalHeading() {
   terminalFavorite.hidden = !terminalLane || !latest.control;
-  newAgentButton.hidden = !terminalLane || !latest.control;
-  terminalBookmark.hidden = !terminalLane?.conversation || !latest.bookmarks;
+  newAgentButton.hidden = !terminalLane || !latest.control || terminalLane.backend === "pty";
+  terminalBookmark.hidden = !terminalLane?.conversation || !latest.bookmarks || terminalLane.backend === "pty";
   if (!terminalLane) return;
   replaceText(byId('terminal-title'), terminalLane.name);
   replaceText(byId('terminal-context'), laneContext(terminalLane));
@@ -382,10 +389,12 @@ function display(snapshot, fresh = false) {
   byId('launch-open').hidden = !snapshot.control;
   if (activeLane) {
     const changedConversation = (activeLane.conversation ?? '') !== (terminalLane.conversation ?? '');
+    const firstConversation = activeLane.backend === 'pty' && !terminalLane.conversation && activeLane.conversation;
     if (activeLane.state === 'asking' && terminalLane.state !== 'asking') reviewNotice = '';
     if (reviewed && activeLane.review && activeLane.review !== reviewed) reviewNotice = '';
     terminalLane = activeLane;
     if (changedConversation) {
+      if (!embedded) history.replaceState(history.state, '', privateTerminalLink(activeLane, location.href));
       terminalEvents?.close();
       terminalEvents = undefined;
       clearTakeover();
@@ -394,13 +403,14 @@ function display(snapshot, fresh = false) {
       staleReview = undefined;
       reviewNotice = '';
       requestFlow = false;
-      previewTerminal(interruptedInputNotice() || 'Agent session changed · Enable input to continue');
+      previewTerminal(interruptedInputNotice() || (firstConversation ? '' : 'Agent session changed · Enable input to continue'));
       clearHistory();
       selectTerminalDraft(activeLane.terminal, activeLane.conversation);
     }
     const request = controlledRequest();
     const waitingForAnswer = activeLane.state === 'asking';
-    if (request && (!waitingForAnswer || activeLane.request !== request)) {
+    if ((request && (!waitingForAnswer || activeLane.request !== request)) ||
+      (activeLane.backend === "pty" && controlling() && waitingForAnswer && !request)) {
       previewTerminal(interruptedInputNotice() || (waitingForAnswer ? requestChangedNotice : ''));
     } else if (!waitingForAnswer && terminalNotice === requestChangedNotice) {
       terminalEvents?.close();
@@ -423,7 +433,8 @@ function display(snapshot, fresh = false) {
     if (terminal.open) showTerminalLanes();
   }
   const linkedLane = requestedLane && snapshot.lanes.find((item) =>
-    item.terminal === requestedLane && (requestedConversation === null || (item.conversation ?? '') === requestedConversation));
+    item.terminal === requestedLane && (requestedConversation === null || (item.conversation ?? '') === requestedConversation ||
+      (query.get('mode') === 'preview' && !alertLink && previewConversationMatches(item, requestedConversation))));
   if (requestedLane && (fresh || (linkedLane && !alertLink))) {
     const lane = linkedLane;
     requestedLane = null;
@@ -1423,7 +1434,7 @@ if (embeddedRecovery) {
   openRecovery();
 } else if (embeddedLaunch) {
   document.body.dataset.view = 'launch';
-  openProjectLaunch();
+  launchAgent.open();
 } else {
   if (query.get('view') === 'review') {
     if (embeddedReview) document.body.dataset.view = 'review';

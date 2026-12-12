@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
+from pitwall_pty import PROMPT_LIMIT, PtyLanes, TARGET as PTY_TARGET
 from pitwall_tmux import read_lanes
 
 
@@ -77,7 +78,7 @@ REQUEST_RESULTS = {
 RECEIPTS_UNAVAILABLE = (503, b"Could not read or save the receipt. Check the workspace before retrying.")
 STATES = {"asking", "failed", "done", "working", "monitoring", "idle", "draft"}
 SNAPSHOT_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
-TARGET = re.compile(r"%[0-9]+,[0-9]+:[0-9]+,[0-9]+")
+TARGET = re.compile(rf"(?:%[0-9]+,[0-9]+:[0-9]+,[0-9]+|{PTY_TARGET.pattern})")
 STREAM_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 PROJECTION_LIMIT = 1024 * 1024
 VIEWER_LIMIT = 6 * 1024 * 1024
@@ -101,6 +102,7 @@ CURRENT_RESULT = (f"#{{?{RESULT_SAVED},#{{@pitwall_result_since}}:{RESULT_GENERA
 FRAME = ("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} "
          "#{?#{==:#{cursor_flag},0},0,1} #{?keypad_cursor_flag,1,0} #{?keypad_flag,1,0} #{?bracket_paste_flag,1,0}")
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
+SCREEN_ESCAPE = re.compile(r"\x1b\[[0-9;:]*[ABCDEFGHJKXdfm]|[\r\x08]")
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 TEXT_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
@@ -131,6 +133,8 @@ def usage_rows(output, now):
 
 
 def terminal_target(row):
+    if row.get("backend") == "pty":
+        return row["id"]
     return f'{row["id"]},{row["server"]},{row["pane_pid"]}'
 
 
@@ -192,7 +196,12 @@ def codex_snapshot(args):
 def snapshot(args, env):
     if getattr(args, "codex_socket", None):
         return codex_snapshot(args)
-    rows = read_lanes(args.workspace, args.root, args.exact_root, env)
+    rows = workspace_tmux_rows(args, env)
+    pty = getattr(args, "pty", None)
+    if pty:
+        native = [row for row in pty.lanes() if native_scope(args, row)]
+        replaced = {row["previous"] for row in native if row["pane_pid"] or row["agent_session"]}
+        rows.extend(row for row in native if row["id"] not in replaced)
     lanes = []
     seen = set()
     for row in rows:
@@ -200,7 +209,7 @@ def snapshot(args, env):
             continue
         seen.add(row["id"])
         state = row["display_state"]
-        if state in STATES:
+        if state in STATES or row.get("backend") == "pty":
             lane = {
                 "name": row["window"][:100],
                 "agent": row["harness"][:30],
@@ -213,6 +222,11 @@ def snapshot(args, env):
                 "monitoring": row["monitoring"],
                 "favorite": row["favorite"],
             }
+            if row.get("backend") == "pty":
+                lane["backend"] = "pty"
+                if args.control and state == "gone" and row["agent_session"] and pty.agent(env):
+                    lane["resume"] = row["id"]
+                    lane["conversation"] = conversation_id(row)
             if args.terminal and row["pane_pid"]:
                 lane["terminal"] = terminal_target(row)
                 lane["conversation"] = conversation_id(row)
@@ -241,7 +255,36 @@ def snapshot(args, env):
             "bookmarks": bookmarks_enabled(args)}
 
 
-def scoped_lane(args, env, target, conversation=None):
+def workspace_tmux_rows(args, env):
+    try:
+        return read_lanes(args.workspace, args.root, args.exact_root, env)
+    except (OSError, subprocess.SubprocessError):
+        if getattr(args, "pty", None):
+            return []
+        raise
+
+
+def native_scope(args, row):
+    folder = Path(row["folder"])
+    try:
+        return folder.resolve(strict=True) == folder and folder.is_dir() and in_recovery_scope(args, row["session"], str(folder))
+    except (OSError, RuntimeError):
+        return False
+
+
+def scoped_lane(args, env, target, conversation=None, *, ended=False):
+    if PTY_TARGET.fullmatch(target):
+        pty = getattr(args, "pty", None)
+        if pty is None:
+            raise ValueError("Local terminals are disabled")
+        row = pty.row(target)
+        if not native_scope(args, row) or (row["state"] == "gone" if not ended else row["state"] != "gone"):
+            raise ValueError("Terminal unavailable")
+        if conversation is not None and conversation_id(row) != conversation:
+            raise ValueError("The agent session changed")
+        return row
+    if ended:
+        raise ValueError("Invalid local terminal")
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     for row in rows:
         if terminal_target(row) == target and row["display_state"] in STATES:
@@ -420,7 +463,11 @@ def launch_projects(args, env):
         projects.setdefault(key, ({"id": key, "name": name or path.name or workspace,
                                    "workspace": workspace, "folder": display}, str(path)))
 
-    for row in read_lanes(args.workspace, args.root, args.exact_root, env):
+    pty = getattr(args, "pty", None)
+    rows = workspace_tmux_rows(args, env)
+    if pty:
+        rows.extend(row for row in pty.lanes() if native_scope(args, row))
+    for row in rows:
         if row["state"] != "gone":
             add(args.workspace or row["origin"] or row["session"], row["folder"])
     for folder in args.root + args.exact_root:
@@ -440,8 +487,14 @@ def launch_projects(args, env):
     return projects
 
 
-def start_project(args, env, project, agent, request):
+def start_project(args, env, project, agent, request, backend="tmux", prompt=""):
     choice = launch_projects(args, env).get(project)
+    if backend == "pty":
+        pty = getattr(args, "pty", None)
+        if not pty or agent != "codex" or choice is None:
+            raise ValueError("Local Codex or project is unavailable")
+        pty.start(*choice, pty.agent(env), request, env, prompt=prompt)
+        return
     executable = discover_agents(env).get(agent)
     if choice is None or executable is None:
         raise ValueError("Selected project or agent is unavailable")
@@ -473,9 +526,29 @@ def start_project(args, env, project, agent, request):
         raise subprocess.TimeoutExpired("confirm new pane", 3)
 
 
+def resume_pty(args, env, target, conversation, request):
+    row = scoped_lane(args, env, target, conversation, ended=True)
+    details = {"name": row["window"], "workspace": row["session"]}
+    args.pty.start(details, row["folder"], args.pty.agent(env), request, env, previous=row)
+
+
 def launch_progress(args, env, request):
+    if pty := getattr(args, "pty", None):
+        target = "pty-" + request.replace("-", "")
+        if PTY_TARGET.fullmatch(target) and (pty.path(target) / "lane.json").is_file():
+            row = pty.row(target)
+            if not native_scope(args, row):
+                return {"state": "unconfirmed"}
+            if row["pane_pid"]:
+                return {"state": "ready", "terminal": target, "conversation": conversation_id(row)}
+            return {"state": "starting" if row["starting"] else "ended"}
     fields = "#{pane_id}\t#{pane_pid}\t#{@pitwall_launch_request}"
-    markers = read_command(["tmux", "list-panes", "-a", "-f", "#{?pane_dead,0,1}", "-F", fields], env)
+    try:
+        markers = read_command(["tmux", "list-panes", "-a", "-f", "#{?pane_dead,0,1}", "-F", fields], env)
+    except (OSError, subprocess.SubprocessError):
+        if getattr(args, "pty", None):
+            return {"state": "unconfirmed"}
+        raise
     panes = {fields[0] for line in markers.splitlines() if len(fields := line.split("\t")) == 3
              and fields[2] == f"{request}:{fields[1]}"}
     for row in read_lanes(args.workspace, args.root, args.exact_root, env):
@@ -495,6 +568,9 @@ def mark_read(args, env, target, revision, conversation):
     row = scoped_lane(args, env, target, conversation)
     if not row["unread"] or row["review"] != revision:
         raise ValueError("Review has changed")
+    if row.get("backend") == "pty":
+        args.pty.action(row, "read", result=revision)
+        return
     pane = row["id"]
     in_pane(args, env, row, f"set -p -t {pane} @pitwall_state idle; "
             f"set -p -t {pane} @pitwall_reviewed 1; display-message -p yes", review=revision)
@@ -861,6 +937,9 @@ def result_evidence(args, env, target, revision, conversation, file=None, compar
 
 def complete_result_review(args, env, target, revision, conversation):
     row = scoped_result(args, env, target, revision, conversation)
+    if row.get("backend") == "pty":
+        args.pty.action(row, "review", result=revision)
+        return
     pane = row["id"]
     result = lane_result(row)
     now = int(time.time())
@@ -883,11 +962,19 @@ def complete_result_review(args, env, target, revision, conversation):
 
 def set_favorite(args, env, target, favorite, conversation):
     row = scoped_lane(args, env, target, conversation)
+    if row.get("backend") == "pty":
+        args.pty.action(row, "favorite", favorite=favorite)
+        return
     in_pane(args, env, row, f"set -p -t {row['id']} @pitwall_favorite {int(favorite)}; display-message -p yes")
     lane_changed(env)
 
 
-def terminal_frame(args, env, row):
+def terminal_frame(args, env, row, *, request=None, stream=None):
+    if row.get("backend") == "pty":
+        frame = args.pty.action(row, "frame", request=request, stream=stream)
+        # Keep the same screen encoding as tmux and ignore terminal device commands.
+        frame["screen"] = ESCAPES.sub(lambda match: match[0] if SCREEN_ESCAPE.fullmatch(match[0]) else "", frame["screen"])
+        return frame
     pane = row["id"]
     output = in_pane(args, env, row, f"display-message -p -t {pane} '{FRAME}'; capture-pane -ep -t {pane}")
     dimensions, _, screen = output.partition("\n")
@@ -899,7 +986,10 @@ def terminal_frame(args, env, row):
             "bracketedPaste": bool(bracketed_paste), "screen": screen.removesuffix("\n")}
 
 
-def terminal_input(args, env, row, data, bracketed, *, request=None):
+def terminal_input(args, env, row, data, bracketed, *, request=None, stream=None):
+    if row.get("backend") == "pty":
+        args.pty.action(row, "input", text=data.decode(), literal=bracketed, request=request, stream=stream)
+        return
     keys = " ".join(f"{byte:02x}" for byte in data)
     pane = row["id"]
     in_pane(args, env, row, f"send-keys -t {pane} -H {keys}; display-message -p -- sent",
@@ -922,6 +1012,8 @@ def input_bytes(text, literal):
 
 
 def terminal_update(args, env, row):
+    if row.get("backend") == "pty":
+        return args.pty.action(row, "preview")
     pane = row["id"]
     output = in_pane(args, env, row, f"capture-pane -p -t {pane} -S -160; display-message -p -- captured")
     return {"output": output.removesuffix("captured\n")[-65536:]}
@@ -932,6 +1024,11 @@ def terminal_reader(args, env, target, capture, row=None, *, conversation=None):
         nonlocal row
         if row is None:
             row = scoped_lane(args, env, target, conversation)
+        if row.get("backend") == "pty":
+            # Recheck the project on each capture. The host checks the session and request atomically.
+            if not native_scope(args, row):
+                raise ValueError("Terminal unavailable")
+            return capture(args, env, row)
         try:
             return capture(args, env, row)
         except (ValueError, subprocess.CalledProcessError):
@@ -970,8 +1067,16 @@ class TerminalStream:
             row = scoped_lane(args, env, self.target, self.conversation)
             # A timeout can follow delivery. Consume the sequence before running tmux.
             self.next_sequence += 1
-            terminal_input(args, env, row, data, bracketed, request=self.request)
+            terminal_input(args, env, row, data, bracketed, request=self.request, stream=self.token)
             self.acknowledged = sequence
+            self.wake.set()
+
+    def resize(self, args, env, cols, rows):
+        with self.lock:
+            if self.closed or not PTY_TARGET.fullmatch(self.target):
+                raise ValueError("Local terminal control is no longer current")
+            row = scoped_lane(args, env, self.target, self.conversation)
+            args.pty.action(row, "resize", cols=cols, rows=rows, request=self.request, stream=self.token)
             self.wake.set()
 
     def close(self):
@@ -1007,9 +1112,11 @@ class RequestReceipts:
     def __init__(self, args, env):
         home = Path(env.get("HOME", Path.home()))
         self.directory = Path(env.get("XDG_STATE_HOME", home / ".local" / "state")) / "pitwall" / "mobile-requests"
-        socket_path = Path(env["TMUX"].split(",", 1)[0]).resolve()
-        scope = [str(socket_path), args.tailscale_user, args.origin or args.port, args.workspace,
+        socket_path = env.get("TMUX", "").split(",", 1)[0]
+        scope = [str(Path(socket_path).resolve()) if socket_path else None, args.tailscale_user, args.origin or args.port, args.workspace,
                  sorted(set(args.root)), sorted(set(args.exact_root))]
+        if pty := getattr(args, "pty", None):
+            scope.append(str(pty.directory))
         name = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
         self.file = self.directory / (name + ".json")
         self.lock = self.directory / (name + ".lock")
@@ -1508,6 +1615,13 @@ def serve(args, env):
                         health = "codex-unavailable"
                 else:
                     health = workspace_health(env)
+                    if getattr(args, "pty", None) and health != "ready":
+                        try:
+                            self.workspace_snapshot(reuse=True)
+                        except SNAPSHOT_ERRORS:
+                            pass
+                        else:
+                            health = "ready"
                 self.reply(200 if health == "ready" else 503, json.dumps({"workspace": health}).encode(),
                            "application/json")
             elif url.path == "/api/snapshot" and url.query in ("", "recent=1"):
@@ -1560,8 +1674,17 @@ def serve(args, env):
                     self.reply(200, json.dumps(result).encode(), "application/json")
             elif args.control and self.path in ("/api/launch", "/api/agents"):
                 try:
-                    result = {"agents": agent_choices(discover_agents(env))}
+                    pty = getattr(args, "pty", None)
+                    try:
+                        agents = agent_choices(discover_agents(env))
+                    except (OSError, subprocess.SubprocessError):
+                        if self.path != "/api/launch" or not pty:
+                            raise
+                        agents = []
+                    result = {"agents": agents}
                     if self.path == "/api/launch":
+                        if pty:
+                            result["localAgents"] = agent_choices({"codex": pty.agent(env)}) if pty.agent(env) else []
                         result["projects"] = [row[0] for row in launch_projects(args, env).values()]
                 except SNAPSHOT_ERRORS:
                     self.reply(503, b"Agent discovery unavailable.")
@@ -1682,11 +1805,33 @@ def serve(args, env):
                 self.close_connection = True
                 self.reply(200, b"event: busy\ndata: {}\n\n", "text/event-stream")
                 return
+            local = row.get("backend") == "pty"
+            attached = False
             try:
-                read = terminal_reader(args, env, target, terminal_frame, row)
+                if local:
+                    try:
+                        acquired = args.pty.action(row, "attach", stream=terminal.token, request=request)
+                    except SNAPSHOT_ERRORS:
+                        self.reply(404, b"Terminal unavailable.")
+                        return
+                    if acquired.get("busy"):
+                        self.close_connection = True
+                        self.reply(200, b"event: busy\ndata: {}\n\n", "text/event-stream")
+                        return
+                    attached = True
+
+                def capture(args, env, row):
+                    return terminal_frame(args, env, row, request=request, stream=terminal.token)
+
+                read = terminal_reader(args, env, target, capture, row)
                 self.stream(lambda: dict(read(), stream=terminal.token), 0.25, terminal, heartbeat=heartbeat)
             finally:
                 terminal.close()
+                if attached:
+                    try:
+                        args.pty.action(row, "detach", stream=terminal.token)
+                    except SNAPSHOT_ERRORS:
+                        pass
                 with streams_lock:
                     terminal_streams.pop(terminal.token, None)
 
@@ -1704,6 +1849,7 @@ def serve(args, env):
                 return
             literal = self.path == "/api/terminal/text"
             is_input = args.control and (literal or self.path == "/api/terminal/input")
+            is_resize = args.control and self.path == "/api/terminal/resize"
             is_release = args.control and self.path == "/api/terminal/release"
             is_review = args.control and self.path == "/api/lane/review"
             is_result_review = args.control and self.path == "/api/lane/complete-review"
@@ -1711,12 +1857,13 @@ def serve(args, env):
             is_favorite = args.control and self.path == "/api/lane/favorite"
             is_takeover = args.control and self.path == "/api/lane/takeover"
             is_restore = args.control and self.path == "/api/lane/restore"
+            is_resume_pty = args.control and getattr(args, "pty", None) and self.path == "/api/lane/resume-local"
             is_bookmark = bookmarks_enabled(args) and self.path == "/api/lane/bookmark"
             is_start = args.control and self.path == "/api/lane/start"
             is_request_status = args.control and self.path == "/api/lane/request-status"
             push_route = push and self.path in ("/api/push/subscription", "/api/push/status",
                                                 "/api/push/test", "/api/push/settings")
-            if not (is_input or is_release or is_review or is_result_review or is_favorite or is_takeover or is_restore or is_start
+            if not (is_input or is_resize or is_resume_pty or is_release or is_review or is_result_review or is_favorite or is_takeover or is_restore or is_start
                     or is_bookmark or is_request_status or is_projection or push_route):
                 self.reply(404, b"Not found.")
                 return
@@ -1737,7 +1884,9 @@ def serve(args, env):
                 if is_projection and length > PROJECTION_LIMIT + 1024:
                     self.reply(413, b"Request is too large.")
                     return
-                if length <= 0 or (not is_projection and length > 8192):
+                # The launch prompt can contain JSON-escaped control characters and Unicode.
+                limit = 6 * PROMPT_LIMIT + 1024 if is_start else 8192
+                if length <= 0 or (not is_projection and length > limit):
                     raise ValueError("Invalid body length")
                 payload = json.loads(self.rfile.read(length))
                 if is_bookmark:
@@ -1778,10 +1927,17 @@ def serve(args, env):
                     return
                 if is_start and "project" in payload:
                     project, agent, request = payload["project"], payload["agent"], payload["request"]
-                    if not RECOVERY_KEY.fullmatch(project) or agent not in AGENTS or request is None:
+                    backend = payload.get("backend", "tmux")
+                    if not RECOVERY_KEY.fullmatch(project) or agent not in AGENTS or not request or backend not in ("tmux", "pty"):
                         raise ValueError("Invalid project or agent")
-                    self.recorded_request(request, ("start", project, agent),
-                                          lambda: start_project(args, env, project, agent, request))
+                    prompt = payload.get("prompt", "")
+                    if not isinstance(prompt, str) or len(prompt) > PROMPT_LIMIT or "\0" in prompt or (prompt and backend != "pty"):
+                        raise ValueError("Invalid launch prompt")
+                    prompt_bytes = prompt.encode("utf-8")
+                    identity = ("start", project, agent) if backend == "tmux" else ("start", backend, project, agent)
+                    if prompt:
+                        identity += (hashlib.sha256(prompt_bytes).hexdigest(),)
+                    self.recorded_request(request, identity, lambda: start_project(args, env, project, agent, request, backend, prompt))
                     return
                 target = payload["lane"]
                 if not TARGET.fullmatch(target):
@@ -1789,6 +1945,28 @@ def serve(args, env):
                 conversation = payload.get("conversation", "")
                 if conversation != "" and not RECOVERY_KEY.fullmatch(conversation):
                     raise ValueError("Invalid conversation")
+                if is_resume_pty:
+                    if not PTY_TARGET.fullmatch(target) or not conversation or not REQUEST_ID.fullmatch(payload["request"]):
+                        raise ValueError("Invalid local conversation")
+                    self.recorded_request(payload["request"], ("restore", "pty", target, conversation),
+                                          lambda: resume_pty(args, env, target, conversation, payload["request"]))
+                    return
+                if is_resize:
+                    stream, cols, rows = payload["stream"], payload["cols"], payload["rows"]
+                    if (not STREAM_TOKEN.fullmatch(stream) or type(cols) is not int or type(rows) is not int
+                            or not 24 <= cols <= 180 or not 8 <= rows <= 64):
+                        raise ValueError("Invalid terminal size")
+                    with streams_lock:
+                        terminal = terminal_streams.get(stream)
+                    try:
+                        if terminal is None or terminal.target != target:
+                            raise ValueError("Terminal stream is not current")
+                        terminal.resize(args, env, cols, rows)
+                    except SNAPSHOT_ERRORS:
+                        self.reply(409, b"Terminal control is no longer current.")
+                    else:
+                        self.reply(204, b"")
+                    return
                 if is_start:
                     agent, request = payload["agent"], payload["request"]
                     if agent not in AGENTS or request is None:
@@ -1799,6 +1977,8 @@ def serve(args, env):
                 if is_takeover:
                     try:
                         row = scoped_lane(args, env, target, conversation)
+                        if row.get("backend") == "pty":
+                            args.pty.action(row, "takeover")
                     except SNAPSHOT_ERRORS:
                         self.reply(409, b"This lane is no longer available.")
                         return
@@ -2006,7 +2186,11 @@ def mobile_service(args, env, tmux_socket=None):
         raise ValueError("The mobile log must be a private regular file.")
     service_env = {name: env[name] for name in ("PATH", "HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
                                               "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR") if name in env}
-    forwarded = ["--socket", tmux_socket, "--port", str(args.port)]
+    forwarded = ["--port", str(args.port)]
+    if tmux_socket:
+        forwarded.extend(("--socket", tmux_socket))
+    if args.pty:
+        forwarded.extend(("--pty-state", str(args.pty.directory), "--pty-host", str(args.pty.host)))
     for field in ("workspace", "tailscale_user", "origin", "push_state", "terminal", "control", "include_usage"):
         value = getattr(args, field)
         if value:
@@ -2045,6 +2229,8 @@ def main():
     parser.add_argument("--conversation", default="", help="conversation identifier from /api/snapshot")
     parser.add_argument("--json", action="store_true", help="print the configuration check as JSON")
     parser.add_argument("--socket", help="use this exact tmux socket path")
+    parser.add_argument("--pty-state", help="private state directory shared with the local terminal hosts")
+    parser.add_argument("--pty-host", help="absolute path to the pitwall-pty executable")
     parser.add_argument("--codex-socket", help="serve a read-only workspace from this local Codex App Server socket")
     parser.add_argument("--workspace", help="limit to this exact tmux workspace")
     parser.add_argument("--root", action="append", default=[], help="absolute project directory (repeatable)")
@@ -2057,6 +2243,12 @@ def main():
     parser.add_argument("--tailscale-user", help="require this exact Tailscale Serve login")
     parser.add_argument("--include-usage", action="store_true", help="include this server's cached account-wide limits")
     args = parser.parse_args()
+    if bool(args.pty_host) != bool(args.pty_state):
+        parser.error("--pty-host and --pty-state must be provided together.")
+    if args.pty_state and (not args.control or args.codex_socket or not Path(args.pty_state).is_absolute()
+                          or not Path(args.pty_host).is_absolute()):
+        parser.error("Local terminals require --control and absolute paths for --pty-host and --pty-state.")
+    args.pty = None
     if args.codex_socket is not None:
         if not Path(args.codex_socket).is_absolute() or not (args.root or args.exact_root):
             parser.error("--codex-socket requires an absolute socket path and --root or --exact-root.")
@@ -2099,6 +2291,11 @@ def main():
         args.terminal = True
     env = dict(os.environ, PITWALL_FEATURE_USAGE="off")
     try:
+        if args.pty_state:
+            host = Path(args.pty_host).resolve(strict=True)
+            if not host.is_file() or not os.access(host, os.X_OK):
+                raise ValueError("The local terminal host must be an executable file.")
+            args.pty = PtyLanes(args.pty_state, host)
         if args.install_projection_viewer:
             raw = load_projection_viewer(Path(args.install_projection_viewer))
             path = review_projection_directory(env) / "viewer.html"
@@ -2113,10 +2310,15 @@ def main():
         if args.codex_socket:
             importlib.import_module("websockets.sync.client")
         else:
-            tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
-            if not tmux_socket.startswith("/") or "," in tmux_socket:
-                parser.error("Could not identify the tmux socket.")
-            env["TMUX"] = f"{tmux_socket},0,0"
+            try:
+                tmux_socket = args.socket or read_command(["tmux", "display-message", "-p", "#{socket_path}"], env).strip()
+            except (OSError, subprocess.SubprocessError):
+                if not args.pty:
+                    raise
+            if tmux_socket:
+                if not tmux_socket.startswith("/") or "," in tmux_socket:
+                    parser.error("Could not identify the tmux socket.")
+                env["TMUX"] = f"{tmux_socket},0,0"
         if args.attach_projection:
             attach_projection(args, env)
         elif args.check:

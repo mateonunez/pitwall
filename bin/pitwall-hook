@@ -9,7 +9,9 @@ event=${1:-}
 harness=${2:-}
 input=$(cat 2>/dev/null) # drain the JSON the harness writes, so it never blocks on a full pipe
 
-command -v tmux >/dev/null 2>&1 || exit 0
+if [ "$harness" != codex ] || [ -z "${PITWALL_PTY_SOCKET:-}" ]; then
+  command -v tmux >/dev/null 2>&1 || exit 0
+fi
 
 json_field() { # read a string field into value, in plain sh
   value=''
@@ -28,6 +30,19 @@ if [ "$harness" = codex ]; then
   json_field turn_id
   turn=$value
   case $turn in *[!A-Za-z0-9:_.-]*) exit 0 ;; esac
+fi
+
+# A local Codex terminal owns its events even if a tmux pane runs in the same folder.
+if [ "$harness" = codex ] && [ -n "${PITWALL_PTY_SOCKET:-}" ]; then
+  case $event in
+    SessionStart)
+      [ "$(json source)" != compact ] || exit 0
+      ;;
+    UserPromptSubmit | PreToolUse | PostToolUse | PermissionRequest | Interrupt | Stop) ;;
+    *) exit 0 ;;
+  esac
+  "$PITWALL_PTY_HOST" event "$PITWALL_PTY_SOCKET" "$event" "$sid" "$turn" >/dev/null 2>&1
+  exit 0
 fi
 
 # A Hermes hook's cwd is the gateway's. The session's own directory may be in its state.db.

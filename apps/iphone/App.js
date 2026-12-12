@@ -87,7 +87,7 @@ function Dashboard() {
               if (nativeEvent.data === `close-${screen.view}`) {
                 setScreen(undefined);
               } else if (screen.view === 'recovery' || screen.view === 'launch' || screen.view === 'review') {
-                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+)(?::([a-f0-9]{64}|))?$/.exec(nativeEvent.data);
+                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+|pty-[a-f0-9]{32})(?::([a-f0-9]{64}|))?$/.exec(nativeEvent.data);
                 if (link?.[1] === screen.view) {
                   setPreviewOnReturn(true);
                   setScreen({ view: 'terminal', lane: link[2], conversation: link[3] });

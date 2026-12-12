@@ -56,12 +56,15 @@ The draft starts with the inventory contract. Each MVP leaves a usable slice and
 | **MVP 1 · Independent Codex lifecycle** | A real session outside tmux, the same conversation and state in CLI and scoped web, recovery after source loss, and synthetic captures. Record the runtime and language decision here. |
 | **MVP 2 · Readers and review** | Matching state and counts across web, iPhone, Island and tmux. Verify a stale acknowledgement leaves the newer result unread. Refresh the corresponding docs and captures. |
 | **MVP 3 · Safe actions and recovery** | Reused-pane, expired-approval, uncertain-input and older-bookmark checks. Report the exact paths exercised and record any device acceptance still pending. |
+| **MVP 4 · Alternative terminal backend** | Launch one local PTY lane alongside tmux, keep the same conversation across a web restart, and exercise isolation, mobile input and exact resume after the host exits. |
 
 MVP 1 uses the running Codex App Server and the existing web request and stream lifecycle. The synthetic runtime check covers Working, Waiting, Idle, scope and socket recovery. Its [CLI capture](../preview/pitwall-codex-native-cli.png) and [mobile web capture](../preview/pitwall-codex-native-web.png) show the waiting state with tmux absent. The process-ownership decision stays at the terminal-backend checkpoint.
 
 MVP 2 makes the tmux read boundary the source of display state, unread and monitoring for all four workspace views. The web and iPhone Unread filter puts the same results under one count. The review queue still uses the completion identity and its separate acknowledgement. Synthetic captures show the [desktop workspace](../preview/pitwall-shared-state-desktop.png), [mobile web Unread](../preview/pitwall-shared-state-mobile.png) and [Island Unread](../preview/pitwall-shared-state-island.png).
 
 MVP 3 guards terminal and recovery actions against a pane whose conversation or pending request has changed. Local acceptance runs against a separate tmux server with synthetic lanes. The existing receipt store and bookmark formats remain readable across restarts. The [synthetic terminal capture](../preview/pitwall-request-changed.png) shows a new request taking the previous control session back to read-only.
+
+See the [local PTY trial](core-contract.md#local-pty-trial) for the opt-in backend.
 
 Keep the Notables and checkpoint evidence in the PR description. Each ACK identifies the tested commit, commands or CI run, result and remaining limits. Record runtime or device evidence separately from CI. Evaluate the alternative terminal backend after the shared contract has been proven on the current one.
 

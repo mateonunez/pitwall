@@ -59,6 +59,8 @@ const laneStates = {
   failed: ['Failed', 'danger'],
   done: ['Unread', 'review'],
   working: ['Working', 'success'],
+  live: ['Live', 'success'],
+  gone: ['Ended', 'neutral'],
   monitoring: ['Monitoring', 'success'],
   draft: ['Draft', 'neutral'],
   idle: ['Idle', 'neutral'],
@@ -67,9 +69,10 @@ const laneStates = {
 export const laneGroups = {
   attention: { label: 'Needs you', states: ['asking', 'failed'] },
   review: { label: 'Unread', states: ['done'] },
-  active: { label: 'Active', states: ['working', 'monitoring'] },
+  active: { label: 'Active', states: ['working', 'monitoring', 'live'] },
   drafts: { label: 'Drafts', states: ['draft'] },
   idle: { label: 'Idle', states: ['idle'] },
+  ended: { label: 'Ended', states: ['gone'] },
 };
 
 export const laneFilters = {
@@ -117,5 +120,5 @@ export function lanePresentation(lane) {
 export function laneContext(lane) {
   const agent = { claude: 'Claude', codex: 'Codex', hermes: 'Hermes' }[lane.agent] || lane.agent;
   const location = lane.project || lane.workspace;
-  return [location, agent].filter(Boolean).join(' · ');
+  return [location, agent, lane.backend === 'pty' ? 'Local PTY' : ''].filter(Boolean).join(' · ');
 }

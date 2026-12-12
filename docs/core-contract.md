@@ -43,3 +43,32 @@ This is the migration contract for the first native session pilot. The live pane
 ## Implementation
 
 The first normalization reuses the Bash hook, tmux source and Python readers. The contract is described by observable behavior and synthetic fixtures, so a later implementation can run the same checks. Evaluate a Rust executable when the first independent runtime proves it needs a long-lived observer, serialized event handling or terminal ownership. Compare startup latency, idle cost, failure recovery and packaging on that slice before moving additional callers.
+
+### Local PTY trial
+
+The web workspace can launch a Codex lane using the opt-in Rust PTY host. The host owns the
+terminal, handles input and size changes, and keeps a bounded screen and scrollback in memory.
+The Python web service can restart and reconnect to the same host through the private Unix
+socket. The lane's opaque terminal ID is separate from the Codex conversation identity.
+
+```sh
+cargo build --release --locked --manifest-path runtime/pty/Cargo.toml
+bin/pitwall mobile --control --exact-root /absolute/path/to/project \
+  --pty-host "$PWD/runtime/pty/target/release/pitwall-pty" \
+  --pty-state "$HOME/.local/state/pitwall/pty"
+```
+
+Choose **Local PTY** under **New agent → Terminal**. When both hosts are available, **tmux**
+is the default. **Start with prompt** supplies the initial prompt as a local Codex CLI argument.
+Pitwall stores its digest in the launch receipt. Run `pitwall sessions --pty-state "$HOME/.local/state/pitwall/pty"` to inspect
+the PTY source from the CLI. Keep the state directory private and use a short path for Unix
+socket names. Web access uses the same workspace scope, origin and input ownership checks as
+existing terminals. The PTY host owns the input lease across web instances and expires it
+after a disconnect.
+
+The trial requires Codex with `--no-daemon` support. Codex events reach this source through
+the installed and trusted Pitwall Codex hooks. With the hooks active,
+Pitwall can show Waiting, Working and Review. A process without observed hooks shows **Live**.
+When the process exits, the lane is **Ended**. **Resume** uses the exact Codex conversation
+ID when Pitwall observed it. It opens a new terminal with the conversation saved by Codex.
+The old terminal screen exists in memory only while its host runs.

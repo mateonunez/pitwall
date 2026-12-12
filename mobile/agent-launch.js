@@ -37,7 +37,10 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
   const picker = byId('launch-picker');
   const projectPath = byId('launch-project-path');
   const agents = byId('launch-agent');
+  const runtime = byId('launch-runtime');
+  const runtimeField = byId('launch-runtime-field');
   const prompt = byId('launch-prompt');
+  const promptLabel = byId('launch-prompt-label');
   const submit = byId('launch-submit');
   const clear = byId('launch-clear');
   const status = byId('launch-status');
@@ -47,6 +50,17 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
   let choices = [];
   let projectId = '';
   let ready;
+  let recovery;
+  let returnFocus;
+  let agentChoices = {};
+
+  const startLabel = () => runtime.value === 'pty' && prompt.value.trim() ? 'Start with prompt' : 'Start agent';
+
+  function showRuntime() {
+    showLaunchAgents(agents, agentChoices[runtime.value] ?? []);
+    promptLabel.textContent = runtime.value === 'pty' ? 'First prompt' : 'Prompt draft';
+    submit.textContent = startLabel();
+  }
 
   function offer(label, detail, { canClear = false, usable = true, tone = '' } = {}) {
     submit.textContent = label;
@@ -60,6 +74,7 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
   }
 
   async function load(current) {
+    ready = undefined;
     fields.hidden = true;
     projectPath.hidden = true;
     offer('Start agent', 'Finding projects and agents…', { usable: false, tone: 'busy' });
@@ -72,13 +87,20 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
       const discovery = await response.json();
       if (!current()) return;
       choices = discovery.projects.sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder));
-      showLaunchAgents(agents, discovery.agents);
-      if (!choices.length || !discovery.agents.length) {
+      agentChoices = { tmux: discovery.agents, pty: discovery.localAgents ?? [] };
+      const runtimes = [
+        ['tmux', 'tmux'],
+        ['pty', 'Local PTY'],
+      ].filter(([value]) => agentChoices[value].length);
+      runtime.replaceChildren(...runtimes.map(([value, label]) => new Option(label, value)));
+      runtimeField.hidden = !agentChoices.pty.length;
+      showRuntime();
+      if (!choices.length || !runtimes.length) {
         offer('Start agent', !choices.length ? 'No projects available in this workspace.' : 'No supported agents found on the Mac.', { usable: false });
         return;
       }
       fields.hidden = false;
-      offer('Start agent', '', { usable: false });
+      offer(startLabel(), '', { usable: false });
       unmount?.();
       unmount = mountProjectPicker(picker, choices, (project) => {
         projectId = project?.id ?? '';
@@ -93,16 +115,17 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
 
   async function check(entry, current, dispatched = false) {
     fields.hidden = true;
-    offer('Checking…', `Checking the start for ${entry.name}.`, { usable: false, tone: 'busy' });
+    offer('Checking…', `Checking ${entry.name}.`, { usable: false, tone: 'busy' });
     try {
       const result = dispatched || entry.dispatched ? null
-        : await laneAction('request-status', { request: entry.request, kind: 'start' }, current);
+        : await laneAction('request-status', { request: entry.request, kind: entry.kind ?? 'start' }, current);
       if (!current()) return;
       if (result?.status === 409) {
         const detail = await result.text();
         if (!current()) return;
         receipts.save(pendingKey);
         saveLaunchDraft(entry.request, '');
+        recovery = undefined;
         await load(current);
         if (current()) status.textContent = detail;
         return;
@@ -119,6 +142,10 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
           offer('Open terminal', `${entry.name} is ready.`, { tone: 'ready' });
           return;
         }
+        if (progress.state === 'ended') {
+          offer('Check start', `${entry.name} exited before the terminal could open.`, { canClear: true, tone: 'error' });
+          return;
+        }
         if (progress.state === 'unconfirmed' && !entry.dispatched && !dispatched && !result?.ok) break;
         if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 750));
       }
@@ -129,32 +156,40 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
   }
 
   const isCurrent = (id) => () => panel.open && dialog === id;
-  function open() {
+  function open(lane) {
     if (panel.open) return;
     dialog = {};
     projectId = '';
     ready = undefined;
+    recovery = lane;
+    returnFocus = document.activeElement;
     panel.showModal();
     byId('launch-title').focus();
     const entry = receipts.get(pendingKey);
     if (entry) {
       fields.hidden = true;
       offer('Check start', `Check the pending start for ${entry.name}.`, { canClear: true });
+    } else if (recovery) {
+      fields.hidden = true;
+      offer('Resume agent', `Resume the saved Codex conversation for ${recovery.name}.`);
     } else load(isCurrent(dialog));
   }
 
-  trigger.addEventListener('click', open);
+  trigger.addEventListener('click', () => open());
+  runtime.addEventListener('change', showRuntime);
+  prompt.addEventListener('input', () => { if (!fields.hidden) submit.textContent = startLabel(); });
   panel.addEventListener('close', () => {
     unmount?.();
     unmount = undefined;
     if (embedded) window.ReactNativeWebView.postMessage('close-launch');
-    else if (!byId('terminal').open) trigger.focus();
+    else if (!byId('terminal').open) (returnFocus?.isConnected ? returnFocus : trigger).focus();
   });
   clear.addEventListener('click', () => {
     const entry = receipts.get(pendingKey);
     if (entry) saveLaunchDraft(entry.request, '');
     receipts.save(pendingKey);
     projectId = '';
+    recovery = undefined;
     const current = isCurrent(dialog);
     load(current).then(() => {
       if (current() && !fields.hidden) status.textContent = 'Check the workspace before starting again.';
@@ -187,21 +222,27 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
       await check(pending, current);
       return;
     }
-    const project = choices.find((item) => item.id === projectId);
-    if (fields.hidden || !project) {
+    const project = recovery || choices.find((item) => item.id === projectId);
+    if (!recovery && (fields.hidden || !project)) {
       await load(current);
       return;
     }
-    const entry = { request: crypto.randomUUID(), name: project.name };
+    const entry = { request: crypto.randomUUID(), name: project.name, kind: recovery ? 'restore' : 'start' };
     const agent = agents.querySelector('input:checked')?.value;
-    if (!agent) return;
-    const text = prompt.value;
+    if (!recovery && !agent) return;
+    const text = recovery ? '' : prompt.value;
+    const backend = runtime.value;
+    const firstPrompt = backend === 'pty' && text.trim() ? text : '';
+    const action = recovery ? 'resume-local' : 'start';
+    const target = recovery
+      ? { lane: recovery.resume, conversation: recovery.conversation }
+      : { project: project.id, agent, backend, ...(firstPrompt ? { prompt: firstPrompt } : {}) };
     fields.hidden = true;
     offer('Starting…', `Starting the agent in ${project.name}.`, { usable: false, tone: 'busy' });
     try {
-      const response = await laneAction('start', { project: project.id, agent, request: entry.request }, current, () => {
+      const response = await laneAction(action, { ...target, request: entry.request }, current, () => {
         receipts.save(pendingKey, entry);
-        saveLaunchDraft(entry.request, text);
+        if (backend === 'tmux' && text) saveLaunchDraft(entry.request, text);
       });
       if (!response || !current()) return;
       if (response.status === 409 || response.status === 400) {
@@ -209,8 +250,8 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
         saveLaunchDraft(entry.request, '');
         const detail = await response.text();
         if (current()) {
-          fields.hidden = false;
-          offer('Start agent', detail, { tone: 'error' });
+          fields.hidden = Boolean(recovery);
+          offer(recovery ? 'Resume agent' : startLabel(), detail, { tone: 'error' });
         }
         return;
       }
@@ -223,10 +264,10 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
       if (!current()) return;
       if (receipts.get(pendingKey)) await check(entry, current);
       else {
-        fields.hidden = false;
-        offer('Start agent', 'Could not reach Pitwall. Try again.', { tone: 'error' });
+        fields.hidden = Boolean(recovery);
+        offer(recovery ? 'Resume agent' : startLabel(), 'Could not reach Pitwall. Try again.', { tone: 'error' });
       }
     }
   });
-  return open;
+  return { open, resume: open };
 }

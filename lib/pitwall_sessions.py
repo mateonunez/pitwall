@@ -12,10 +12,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_codex import codex_sessions
 from pitwall_desktop import desktop_threads
+from pitwall_pty import PtyLanes
 from pitwall_tmux import read_lanes
 
 
-def inventory(env, codex_socket=None):
+def inventory(env, codex_socket=None, pty_state=None):
     sources = {"tmux": "unavailable", "codex-desktop": "unsupported"}
     sessions = []
     try:
@@ -64,6 +65,24 @@ def inventory(env, codex_socket=None):
             sources["codex-app-server"] = "available"
         except (ImportError, OSError, ValueError):
             pass
+    if pty_state is not None:
+        sources["local-pty"] = "unavailable"
+        try:
+            if not Path(pty_state).is_dir():
+                raise ValueError("Local terminal state directory is unavailable")
+            sessions.extend({
+                "source": "local-pty",
+                "id": lane["id"],
+                "agent": lane["harness"],
+                "name": lane["window"],
+                "conversation": lane["agent_session"] or None,
+                "state": lane["state"],
+                "monitoring": False,
+                "unread": lane["unread"],
+            } for lane in PtyLanes(pty_state).lanes())
+            sources["local-pty"] = "available"
+        except (OSError, ValueError):
+            pass
     return {"sources": sources, "sessions": sessions}
 
 
@@ -71,10 +90,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="pitwall sessions")
     parser.add_argument("--json", action="store_true", help="print the inventory as JSON")
     parser.add_argument("--codex-socket", help="read live sessions from this local Codex App Server socket")
+    parser.add_argument("--pty-state", help="read local Codex terminals from this private state directory")
     args = parser.parse_args(argv)
     if args.codex_socket is not None and not Path(args.codex_socket).is_absolute():
         parser.error("--codex-socket requires an absolute path.")
-    snapshot = inventory(os.environ, args.codex_socket)
+    if args.pty_state is not None and not Path(args.pty_state).is_absolute():
+        parser.error("--pty-state requires an absolute path.")
+    snapshot = inventory(os.environ, args.codex_socket, args.pty_state)
     if args.json:
         print(json.dumps(snapshot))
     else:

@@ -468,6 +468,10 @@ python3 -I "$ROOT/test/bookmarks.py" || fail=1
 python3 -I "$ROOT/test/mobile.py" || fail=1
 python3 -I "$ROOT/test/dashboard-fetch.py" || fail=1
 python3 -I "$ROOT/test/sessions.py" || fail=1
+if command -v cargo >/dev/null 2>&1; then
+  cargo build --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" --target-dir "$ROOT/runtime/pty/target" &&
+    python3 -I "$ROOT/test/pty.py" "$ROOT/runtime/pty/target/debug/pitwall-pty" || fail=1
+fi
 if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
   node "$ROOT/mobile/sync-design.mjs" --check || fail=1
   node --test "$ROOT/test/iphone-workspace.mjs" "$ROOT/test/mobile-design.mjs" "$ROOT/test/mobile-drafts.mjs" "$ROOT/test/mobile-receipts.mjs" || fail=1
