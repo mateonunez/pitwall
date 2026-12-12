@@ -1725,12 +1725,7 @@ dashboard_priority() {
   screen | awk -F '│' '{ sub(/^ +/, "", $1); sub(/ +$/, "", $1) } $1 ~ /^(WAITING FOR YOU|WORKING|MONITORING|REVIEW|DRAFTS|IDLE|PITWALL-IDLE)$/ { print $1 }' | paste -sd ' ' -
 }
 eq "grouping by state uses the workspace priority" "$(dashboard_priority)" 'WAITING FOR YOU WORKING MONITORING REVIEW DRAFTS IDLE'
-eq "a monitored result is visibly unread in the dashboard"   "$(screen | grep -c '✓ order-monitoring .*unread · monitoring')" 1
-keys F2
-until_screen '❯ state:done▏'
-eq "Unread includes both ordinary and monitored results"   "$(screen | grep -cE '✓ order-(monitoring|review) ')" 2
-esc
-until_screen 'DRAFTS'
+eq "a monitored result is visibly unread in the dashboard" "$(screen | grep -c '✓ order-monitoring .*unread · monitoring')" 1
 
 draft_row=$(screen | awk '{ sub(/│.*/, "") } /^ +DRAFTS / { section = "drafts" } /native-input/ && section == "drafts" { print; exit }')
 eq "the Drafts heading replaces the repeated row badge" "$(printf '%s\n' "$draft_row" | grep -c '^▌.*native-input .*codex')" 1
@@ -1749,6 +1744,10 @@ esc
 keys -l state:monitoring
 until_screen 'order-monitoring'
 until_screen 'order-review' absent
+esc
+keys F2
+until_screen '❯ state:done▏'
+eq "Unread includes both ordinary and monitored results" "$(screen | grep -cE '✓ order-(monitoring|review) ')" 2
 esc
 for pane in $ORDER_FIXTURES; do $B kill-window -t "$pane"; done
 $B send-keys -t "$INPUT" -l c
