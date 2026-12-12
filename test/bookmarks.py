@@ -48,6 +48,12 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         server = tmux("display-message", "-p", "#{pid}:#{start_time}")
         assert pitwall("bookmark", "save", "one", panes[0], "1:1", check=False).returncode
         assert pitwall("bookmark", "save", "one", panes[0], server, "old-thread", check=False).returncode
+        row = next(row for row in json.loads(pitwall("ls", "--json", "--agent-session").stdout)
+                   if row["id"] == panes[0])
+        tmux("set", "-p", "-t", panes[0], "@pitwall_harness", "claude")
+        assert pitwall("bookmark", "save", "stale", panes[0], server, "first", row["action_target"],
+                       check=False).returncode
+        tmux("set", "-p", "-t", panes[0], "@pitwall_harness", "codex")
         assert pitwall("bookmark", "save", "one", panes[0], server).stdout.startswith("Bookmarked 1 ")
         assert pitwall("bookmark", "save", "all").stdout.startswith("Bookmarked 2 ")
         assert pitwall("bookmark", "list").stdout.split() == ["all", "one"]
@@ -62,6 +68,15 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         tmux("new-session", "-d", "-s", "dashboard", "-x", "108", "-y", "34",
              f"export TERM=xterm-256color PITWALL_FROM={panes[0]}; exec {dashboard}")
         screen_contains("first")
+        tmux("send-keys", "-t", "dashboard", "C-s")
+        screen_contains("to FIRST")
+        tmux("set", "-p", "-t", panes[0], "@pitwall_session", "replacement")
+        tmux("send-keys", "-t", "dashboard", "-l", "fixture-message")
+        tmux("send-keys", "-t", "dashboard", "Enter")
+        screen_contains("the lane changed · nothing sent")
+        tmux("set", "-p", "-t", panes[0], "@pitwall_session", "first")
+        tmux("select-pane", "-t", panes[0], "-T", "Fixture conversation restored")
+        screen_contains("Fixture conversation restored")
         tmux("send-keys", "-t", "dashboard", "Right")
         screen_contains("ACTIONS ON FIRST")
         tmux("send-keys", "-t", "dashboard", "b")

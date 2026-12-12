@@ -12,6 +12,7 @@ LANE_HARNESS='#{?#{@pitwall_harness},#{@pitwall_harness},#{?#{==:#{pane_current_
 . "$DIR/lib/pitwall-features.sh"
 . "$DIR/lib/pitwall-settings.sh"
 . "$DIR/lib/pitwall-preview.sh"
+. "$DIR/lib/pitwall-actions.sh"
 
 usage() {
   cat <<'EOF'
@@ -70,10 +71,11 @@ lanes() (
   # Presentation precedence. Result eligibility remains tied to the effective state.
   display="#{?$FAILED_UNREAD,failed,#{?#{&&:#{||:$REVIEW_UNREAD,$idle},$ACTIVITY_MONITOR},monitoring,#{?#{!=:$draft,-},draft,$effective}}}"
   case ${3:-} in
-    --json) extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}$TAB#{pane_pid}$TAB#{@pitwall_request}$TAB$REVIEW_REVISION$TAB$RESULT_REVISION$TAB$RESULT_OUTCOME$TAB$RESULT_REVIEWED$TAB$display" ;;
+    --json) extra="$TAB#{session_id}:#{window_id}$TAB#{@pitwall_managed_origin}$TAB#{pid}:#{start_time}$TAB#{pane_pid}$TAB#{@pitwall_request}$TAB$REVIEW_REVISION$TAB$RESULT_REVISION$TAB$RESULT_OUTCOME$TAB$RESULT_REVIEWED$TAB$display$TAB$LANE_ACTION_TARGET" ;;
     --dashboard)
       unique_panes=1
-      extra="$TAB#{?#{==:#{E:@pitwall-state-fmt},asking},#{?#{@pitwall_request},#{@pitwall_request},-},#{?#{@pitwall_review_generation},#{@pitwall_review_generation},-}}$TAB$display" ;;
+      extra="$TAB$LANE_ACTION_VERSION$TAB$display$TAB$LANE_ACTION_TARGET" ;;
+    --action) extra="$TAB$LANE_ACTION_TARGET$TAB$LANE_ACTION_SINCE$TAB$LANE_ACTION_VERSION" ;;
   esac
   if [ -n "$workspace" ]; then set -- -s -t "=$workspace"; else set -- -a; fi
   fmt=$(tmux show -gqv @pitwall-state-fmt)
@@ -119,6 +121,14 @@ resolve() {
   n=${1#@}
   lanes | awk -F '\t' -v n="$n" 'NR == n { print $5; found = 1 } END { exit !found }' ||
     { echo "pitwall: no lane $1 (see pitwall ls)" >&2; exit 1; }
+}
+
+resolve_action() {
+  selection=$(lanes '' '' --action | awk -F '\t' -v n="${1#@}" 'NR == n { print $22, $5, $2, $23, $24; found=1 } END { exit !found }') ||
+    { echo "pitwall: no lane $1 (see pitwall ls)" >&2; return 1; }
+  read -r binding pane observed_state observed_since observed_version <<EOF
+$selection
+EOF
 }
 
 cmd_ls() {
@@ -173,7 +183,7 @@ cmd_ls() {
       ref = scoped ? $5 : "@" NR
       activity = $19; sub(/ $/, "", activity)
       if (json == "--json")
-        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s,\"pane_pid\":%s,\"request\":%s,\"review\":%s,\"result\":%s,\"result_outcome\":%s,\"result_reviewed_at\":%s,\"display_state\":%s,\"unread\":%s%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24), q($25), ($2 == "asking" && $26 != "" ? q($26) : "null"), ($2 == "done" ? q($27) : "null"), ($28 != "" ? q($28) : "null"), ($28 != "" ? q($29) : "null"), ($30 ~ /^[0-9]+$/ ? $30 : "null"), q($31), ($2 == "done" ? "true" : "false"), (agent_session ? ",\"agent_session\":" q($10) : "")
+        printf "%s{\"ref\":%s,\"state\":%s,\"session\":%s,\"window\":%s,\"id\":%s,\"since\":%s,\"harness\":%s,\"task\":%s,\"urgent\":%s,\"folder\":%s,\"question\":%s,\"choices\":%s,\"monitoring\":%s,\"failed\":%s,\"favorite\":%s,\"labels\":%s,\"draft\":%s,\"tab\":%s,\"origin\":%s,\"server\":%s,\"pane_pid\":%s,\"request\":%s,\"review\":%s,\"result\":%s,\"result_outcome\":%s,\"result_reviewed_at\":%s,\"display_state\":%s,\"unread\":%s%s}", (NR > 1 ? ",\n " : "[\n "), q(ref), q($2), q($3), q($4), q($5), ($6 == "" ? "null" : $6), q($7), q(t), ($11 == "urgent" ? "true" : "false"), q($12), ($13 == "" ? "null" : q($13)), ($14 == "" ? "null" : q($14)), (activity ~ /Monitoring/ ? "true" : "false"), (activity ~ /Failed/ ? "true" : "false"), ($15 == 1 ? "true" : "false"), q($17), ($18 != "-" ? "true" : "false"), q($22), q($23), q($24), q($25), ($2 == "asking" && $26 != "" ? q($26) : "null"), ($2 == "done" ? q($27) : "null"), ($28 != "" ? q($28) : "null"), ($28 != "" ? q($29) : "null"), ($30 ~ /^[0-9]+$/ ? $30 : "null"), q($31), ($2 == "done" ? "true" : "false"), (agent_session ? ",\"agent_session\":" q($10) ",\"action_target\":" q($32) : "")
       else
         printf "%-3s %-22s %-8s %4s  %-7s %s%s\n", ref, $3 "/" $4, $2, age($6), $7, (activity == "" ? "" : "[" activity "] "), ($2 == "asking" && $13 != "" ? $13 "  " $14 : t)
     }
@@ -192,7 +202,7 @@ jump() { tmux switch-client -t "$1" \; select-window -t "$1" \; select-pane -t "
 cmd_go_desktop() (
   kind=$1; shift
   case $kind:$# in
-    --pane:2 | --tab:2) target=$1 server=$2 ;;
+    --pane:2 | --pane:3 | --tab:2) target=$1 server=$2 binding=${3:-} ;;
     --next:1) server=$1 ;;
     *) echo "Usage: pitwall go --pane|--tab TARGET PID:START, or pitwall go --next PID:START" >&2; exit 1 ;;
   esac
@@ -226,6 +236,10 @@ cmd_go_desktop() (
       case $target in %?*) ;; *) echo 'Invalid pane ID.' >&2; exit 1 ;; esac
       case ${target#%} in *[!0-9]*) echo 'Invalid pane ID.' >&2; exit 1 ;; esac
       eligible="#{&&:#{==:#{pane_id},$target},#{&&:$state,#{!=:$state,gone}}}"
+      if [ -n "$binding" ]; then
+        lane_action_guard "$binding" "$target" || exit 1
+        eligible=$action_guard
+      fi
       ;;
     --next)
       target=$(next_id "${clients#* }")
@@ -248,29 +262,32 @@ cmd_go_desktop() (
 
 cmd_go() {
   case ${1:-} in --pane | --tab | --next) cmd_go_desktop "$@"; return ;; esac
-  id=$(resolve "${1:?usage: pitwall go @N}")
-  jump "$id" && feature_use visit-lane
+  resolve_action "${1:?usage: pitwall go @N}" || return 1
+  lane_action_apply "$binding" "$pane" "switch-client -t '$pane'; select-window -t '$pane'; select-pane -t '$pane'" &&
+    feature_use visit-lane
 }
 
-# answer @N <1|2|3|…>: one key to a lane that is asking, as if typed there; never to a lane that works.
+# One answer to the observed request.
 cmd_answer() {
-  pane=$(resolve "${1:?usage: pitwall answer @N <1|2|3>}"); key=${2:?usage: pitwall answer @N <1|2|3>}
+  resolve_action "${1:?usage: pitwall answer @N <1|2|3>}" || return 1
+  key=${2:?usage: pitwall answer @N <1|2|3>}
   case $key in [0-9] | y | n | Y | N) ;; *) echo "pitwall answer: one of the numbered answers (1, 2, 3…), or y / n" >&2; exit 1 ;; esac
-  case ${pane#%} in '' | *[!0-9]*) exit 1 ;; esac
-  answered=$(tmux if-shell -F -t "$pane" '#{&&:#{==:#{@pitwall_state},asking},#{==:#{pane_dead},0}}' \
-    "send-keys -l -t '$pane' '$key'; display-message -p yes" 2>/dev/null) || answered=''
-  [ "$answered" = yes ] || { echo "pitwall answer: $1 is not asking" >&2; exit 1; }
+  if [ "$observed_state" != asking ] ||
+     ! lane_action_apply "$binding" "$pane" "send-keys -l -t '$pane' $key" asking "$observed_since" "$observed_version"; then
+    echo "pitwall answer: $1 is not asking or its request changed" >&2
+    return 1
+  fi
   feature_use answer
   echo "answered $key to $1"
 }
 
-# send @N <message>: a message typed into a lane's agent and sent, as in the dashboard (ctrl-s); not to a lane gone.
 cmd_send() {
-  pane=$(resolve "${1:?usage: pitwall send @N <message>}"); shift
-  [ $# -gt 0 ] || { echo "usage: pitwall send @N <message>" >&2; exit 1; }
-  [ "$(tmux display -p -t "$pane" '#{@pitwall_state}')" = gone ] && { echo "pitwall send: its agent has gone" >&2; exit 1; }
-  tmux send-keys -t "$pane" -l -- "$*" && tmux send-keys -t "$pane" Enter && feature_use send
-  echo "sent to $1"
+  ref=${1:?usage: pitwall send @N <message>}; shift
+  [ "$#" -gt 0 ] || { echo "usage: pitwall send @N <message>" >&2; return 1; }
+  resolve_action "$ref" || return 1
+  lane_action_send "$binding" "$pane" "$*" || { echo "pitwall send: the lane changed" >&2; return 1; }
+  feature_use send
+  echo "sent to $ref"
 }
 
 # Visiting a window: its panes that finished while you were away become idle (the tmux hook calls this).
@@ -1047,7 +1064,7 @@ EOF
 )
 
 cmd_bookmark() (
-  action=${1:-list} name=${2:-} target=${3:-} bookmark_server=${4:-} expected_session=${5:-}
+  action=${1:-list} name=${2:-} target=${3:-} bookmark_server=${4:-} expected_session=${5:-} expected_binding=${6:-}
   root=$STATE/bookmarks
   if [ "$action" = list ] && [ "$#" -le 1 ]; then
     for path in "$root"/*; do
@@ -1067,9 +1084,9 @@ cmd_bookmark() (
   }
   case $action in
     save)
-      [ "$#" -le 5 ] || return 1
+      [ "$#" -le 6 ] || return 1
       check_server || return 1
-      case $target in @*) target=$(resolve "$target") || return 1 ;; --all) target='' ;; esac
+      case $target in @*) resolve_action "$target" || return 1; target=$pane expected_binding=$binding ;; --all) target='' ;; esac
       case $target in '' | %*) ;; *) echo 'pitwall: select a lane with @N or %N' >&2; return 1 ;; esac
       case ${target#%} in *[!0-9]*) return 1 ;; esac
       filter="#{&&:#{?pane_dead,0,1},#{&&:#{?@pitwall_resume_pending,0,1},#{&&:$LANE_HARNESS,#{&&:#{@pitwall_session},#{!=:#{E:@pitwall-state-fmt},gone}}}}}"
@@ -1077,6 +1094,10 @@ cmd_bookmark() (
       if [ -n "$expected_session" ]; then
         case $expected_session in *[!A-Za-z0-9:_.-]*) return 1 ;; esac
         filter="#{&&:$filter,#{==:#{@pitwall_session},$expected_session}}"
+      fi
+      if [ -n "$expected_binding" ]; then
+        lane_action_guard "$expected_binding" "$target" || return 1
+        filter="#{&&:$filter,$action_guard}"
       fi
       now=$(date +%s)
       rows=$(tmux list-panes -a -f "$filter" -F "$(restore_format "$now")") || return 1

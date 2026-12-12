@@ -586,7 +586,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
                 state = json.loads(get(port, progress, authorized)[1])
                 if reconnect == sid:
                     resumed_target = tmux("display", "-p", "-t", pane, "#{pane_id},#{pid}:#{start_time},#{pane_pid}")
-                    assert state == {"state": "ready", "terminal": resumed_target}
+                    assert state == {"state": "ready", "terminal": resumed_target, "conversation": choice["receiptKey"]}
                     tmux("move-window", "-d", "-s", "personal:" + sid, "-t", "=personal-other:")
                 else:
                     assert state == {"state": "starting"}
@@ -689,9 +689,15 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             previous = next(lane["conversation"] for lane in json.loads(body)["lanes"] if lane["terminal"] == target)
             assert len(previous) == 64
             scope = SimpleNamespace(workspace="personal", root=[str(allowed)], exact_root=[])
+            tmux("set", "-p", "-t", pane, "@pitwall_request", "123.11")
             previous_row = mobile["scoped_lane"](scope, env, target)
-            with event_stream(port, frame_path + "&conversation=" + previous) as response:
+            approval = frame_path + "&conversation=" + previous + "&request=123.11"
+            with event_stream(port, approval) as response:
                 frame = event_data(response)
+                tmux("set", "-p", "-t", pane, "@pitwall_request", "123.12")
+                payload = {"lane": target, "stream": frame["stream"], "sequence": 1, "input": "1"}
+                assert get(port, endpoint, headers, "POST", json.dumps(payload).encode())[0] == 409
+                assert get(port, approval, authorized)[0] == 404
                 tmux("set", "-p", "-t", pane, "@pitwall_session", "replacement-conversation")
                 try:
                     mobile["terminal_input"](scope, env, previous_row, b"wrong-conversation", False)
@@ -703,6 +709,11 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
                 assert get(port, endpoint, headers, "POST", json.dumps(stale).encode())[0] == 409
                 assert get(port, frame_path + "&conversation=" + previous, authorized)[0] == 404
                 assert action("takeover", {"lane": target, "conversation": previous})[0] == 409
+                assert action("favorite", {"lane": target, "conversation": previous, "favorite": False})[0] == 409
+                assert action("favorite", {"lane": target, "favorite": False})[0] == 409
+                assert action("start", {"lane": target, "conversation": previous, "agent": "codex",
+                                         "request": "ab12cd34-0000-4000-8000-0123456789bb"})[0] == 409
+            tmux("set", "-pu", "-t", pane, "@pitwall_request")
             body = get(port, "/api/snapshot", authorized)[1]
             assert b"replacement-conversation" not in body
             current = next(lane["conversation"] for lane in json.loads(body)["lanes"] if lane["terminal"] == target)
@@ -741,8 +752,9 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
 
             review_route = "/api/lane/review"
 
+            review_conversation = ""
             def review(revision, lane=target, request_headers=headers):
-                body = json.dumps({"lane": lane, "review": revision}).encode()
+                body = json.dumps({"lane": lane, "review": revision, "conversation": review_conversation}).encode()
                 return get(port, review_route, request_headers, "POST", body)[0]
 
             pane = target.split(",")[0]
@@ -812,6 +824,8 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert next_result["result"]["id"] != seen["result"]["id"], next_result
             assert next_result["result"]["reviewedAt"] is None
             next_id, next_conversation = next_result["result"]["id"], next_result["conversation"]
+            assert review(next_id) == 409, "an identified lane requires its conversation"
+            review_conversation = next_conversation
             assert complete_result("123:1", conversation=next_conversation) == 409
             still_unread = next(lane for lane in json.loads(get(port, "/api/snapshot", authorized)[1])["lanes"]
                                 if lane["terminal"] == target)

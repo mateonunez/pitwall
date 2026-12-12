@@ -61,6 +61,8 @@ MVP 1 uses the running Codex App Server and the existing web request and stream 
 
 MVP 2 makes the tmux read boundary the source of display state, unread and monitoring for all four workspace views. The web and iPhone Unread filter puts the same results under one count. The review queue still uses the completion identity and its separate acknowledgement. Synthetic captures show the [desktop workspace](../preview/pitwall-shared-state-desktop.png), [mobile web Unread](../preview/pitwall-shared-state-mobile.png) and [Island Unread](../preview/pitwall-shared-state-island.png).
 
+MVP 3 guards terminal and recovery actions against a pane whose conversation or pending request has changed. Local acceptance runs against a separate tmux server with synthetic lanes. The existing receipt store and bookmark formats remain readable across restarts. The [synthetic terminal capture](../preview/pitwall-request-changed.png) shows a new request taking the previous control session back to read-only.
+
 Keep the Notables and checkpoint evidence in the PR description. Each ACK identifies the tested commit, commands or CI run, result and remaining limits. Record runtime or device evidence separately from CI. Evaluate the alternative terminal backend after the shared contract has been proven on the current one.
 
 ## Other work

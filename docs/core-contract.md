@@ -35,8 +35,9 @@ This is the migration contract for the first native session pilot. The live pane
 
 - Each client shows the actions the owning runtime supports within the caller’s authorized scope. Opening a native conversation, attaching a terminal, inserting text, answering a pending request and reviewing a result each have their own target and preconditions.
 - Resolve and recheck the target at dispatch. A pane jump or terminal input validates the server generation, the pane and the expected conversation where known. Approval and review actions validate the exact request or result. A moved or reused pane fails a stale request whenever its expected binding no longer matches.
+- For a tmux lane, the adapter binds the action to the server generation, pane ID, pane process, harness and tracked session. The dashboard keeps that binding while a message is being composed. Island passes the binding from the selected snapshot. Web and iPhone use opaque conversation keys. A terminal opened for a specific request loses input when that request changes.
 - Keep input delivery tied to the existing receipt and its exact request. A lost acknowledgement leaves delivery uncertain until reconciled. A retry of the same receipt is a status check and must never replay uncertain input.
-- Restore and bookmarks refer to a conversation. tmux layout, pane position and the native launch method belong to the owning adapter. Preserve existing saved records and names through the migration. Resume confirmation comes from the requested conversation checking in.
+- Restore and bookmarks refer to a conversation. tmux layout, pane position and the native launch method belong to the owning adapter. Preserve existing saved records and names through the migration. Resume confirmation comes from the requested conversation checking in. A confirmed recovery opens a link that still requires the reported conversation.
 - The private web service continues to apply its configured workspace and root scope before publishing rows or actions. A source without a verified match for that scope stays outside that view.
 
 ## Implementation

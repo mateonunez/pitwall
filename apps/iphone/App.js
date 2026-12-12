@@ -60,9 +60,13 @@ function Dashboard() {
   }, []);
 
   if (screen) {
-    const uri = screen.view === 'terminal'
-      ? `${origin}/?view=terminal&lane=${encodeURIComponent(screen.lane)}${previewOnReturn ? '&mode=preview' : ''}`
-      : `${origin}/?view=${screen.view}`;
+    const query = new URLSearchParams({ view: screen.view });
+    if (screen.view === 'terminal') {
+      query.set('lane', screen.lane);
+      if (screen.conversation !== undefined) query.set('conversation', screen.conversation);
+      if (previewOnReturn) query.set('mode', 'preview');
+    }
+    const uri = `${origin}/?${query}`;
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
         <Pressable
@@ -83,10 +87,10 @@ function Dashboard() {
               if (nativeEvent.data === `close-${screen.view}`) {
                 setScreen(undefined);
               } else if (screen.view === 'recovery' || screen.view === 'launch' || screen.view === 'review') {
-                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+)$/.exec(nativeEvent.data);
+                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+)(?::([a-f0-9]{64}|))?$/.exec(nativeEvent.data);
                 if (link?.[1] === screen.view) {
                   setPreviewOnReturn(true);
-                  setScreen({ view: 'terminal', lane: link[2] });
+                  setScreen({ view: 'terminal', lane: link[2], conversation: link[3] });
                 }
               }
             }}
@@ -244,7 +248,7 @@ function Dashboard() {
               disabled={!item.terminal}
               onPress={() => {
                 setPreviewOnReturn(false);
-                showScreen({ view: 'terminal', lane: item.terminal });
+                showScreen({ view: 'terminal', lane: item.terminal, conversation: item.conversation ?? '' });
               }}
               style={({ pressed }) => [
                 styles.lane, ...edge, {

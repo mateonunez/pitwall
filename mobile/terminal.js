@@ -119,6 +119,10 @@ function revealCaret() {
   else if (y + cellHeight > bottom) viewer.scrollTop += y + cellHeight - bottom;
 }
 
+export function controlledRequest() {
+  return session?.request;
+}
+
 export function controlling() {
   return Boolean(session);
 }
@@ -175,6 +179,7 @@ export function stopControl() {
 export async function startControl(lane, { report, unavailable, focusInput }) {
   if (session) return;
   const current = {
+    request: lane.state === 'asking' ? lane.request : undefined,
     lane: lane.terminal,
     abort: new AbortController(),
     batches: [],
@@ -296,6 +301,7 @@ export async function startControl(lane, { report, unavailable, focusInput }) {
     terminal.onData(current.type);
 
     const query = new URLSearchParams({ lane: lane.terminal, conversation: lane.conversation ?? '', heartbeat: '1' });
+    if (current.request) query.set('request', current.request);
     const stream = new EventSource(`/api/terminal/frame?${query}`);
     current.stream = stream;
     watchStream();

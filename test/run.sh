@@ -292,6 +292,17 @@ if command -v nvim >/dev/null; then # the Neovim side reads the same lanes: an a
 fi
 pw answer "$QR" 1 >/dev/null; sleep 0.3
 eq "answer sends one key to a lane that asks" "$($T capture-pane -p -t "$QP" | grep -v '^ *$' | tail -1)" 1
+cat >"$prompt_race/tmux" <<'SH'
+#!/bin/sh
+case "$1:${6:-}" in
+  if-shell:send-keys*)
+    "$REAL_TMUX" set -p -t "$RACE_PANE" @pitwall_request "$NEXT_REQUEST"
+    ;;
+esac
+exec "$REAL_TMUX" "$@"
+SH
+eq "CLI answer refuses the replacement request on the same pane"   "$(export REAL_TMUX="$(command -v tmux)" RACE_PANE="$QP" NEXT_REQUEST="$request.2" PATH="$prompt_race:$PATH"; pw answer "$QR" 2 2>&1 | grep -c 'request changed')" 1
+eq "a refused answer leaves the visible input alone" "$($T capture-pane -p -t "$QP" | grep -v '^ *$' | tail -1)" 1
 WR=$(pw ls | awk '$2 ~ /\/two$/ { print $1 }')
 eq "and refuses a lane that does not ask" "$(pw answer "$WR" 1 2>&1 | grep -c 'is not asking')" 1
 hook "$QP" PostToolUse
@@ -1340,7 +1351,12 @@ while [ -z "$($B list-clients -F '#{client_pid}')" ] && [ "$i" -lt 40 ]; do slee
 eq "a stale island server identity cannot change the active pane" \
   "$(scoped_pitwall go --pane "$ISLAND_TARGET" '1:1' 2>&1) $($B list-clients -F '#{client_session}')" \
   'This lane or its terminal is no longer available. scope-neighbor'
-island_pid=$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER")
+island_binding=$($B display -p -t "$ISLAND_TARGET" '#{pid}:#{start_time}/#{pane_id}/#{pane_pid}/#{@pitwall_harness}/#{@pitwall_session}')
+original_island_session=$($B display -p -t "$ISLAND_TARGET" '#{@pitwall_session}')
+$B set -p -t "$ISLAND_TARGET" @pitwall_session replacement
+eq "Island refuses the same pane after it changes conversation"   "$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" "$island_binding" 2>&1) $($B list-clients -F '#{client_session}')"   'This lane or its terminal is no longer available. scope-neighbor'
+$B set -p -t "$ISLAND_TARGET" @pitwall_session "$original_island_session"
+island_pid=$(scoped_pitwall go --pane "$ISLAND_TARGET" "$ISLAND_SERVER" "$island_binding")
 eq "the island selects the exact pane and returns its terminal process" \
   "$($B list-clients -F '#{client_pid}:#{pane_id}')" "$island_pid:$ISLAND_TARGET"
 island_tab=$($B new-window -dP -F '#{session_id}:#{window_id}' -t '=scope-neighbor:' -n 'shell; daily')
