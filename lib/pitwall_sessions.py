@@ -17,6 +17,11 @@ from pitwall_pty import PtyLanes, visible_lanes
 from pitwall_tmux import read_lanes
 
 
+def local_inventory(pty, scope=None, *, strict=False):
+    """Read only the explicitly selected registry. Apply scope before deduplicating."""
+    return visible_lanes([row for row in pty.lanes(strict=strict) if scope is None or native_scope(scope, row)])
+
+
 def terminal_inventory(env, *, scope=None, pty=None):
     """Read independent terminal sources. Only return rows in the selected scope.
 
@@ -47,8 +52,7 @@ def terminal_inventory(env, *, scope=None, pty=None):
     if pty is not None:
         sources["local-pty"] = "unavailable"
         try:
-            native = [row for row in pty.lanes() if scope is None or native_scope(scope, row)]
-            rows.extend(visible_lanes(native))
+            rows.extend(local_inventory(pty, scope))
             sources["local-pty"] = "available"
         except (OSError, ValueError, KeyError, TypeError):
             pass

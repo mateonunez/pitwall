@@ -21,6 +21,15 @@ START_GRACE = 12
 PROMPT_LIMIT = 4096
 
 
+SCREEN_ESCAPE = re.compile(r"\x1b\[[0-9;:]*[ABCDEFGHJKXdfm]|[\r\x08]")
+ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def safe_screen(screen):
+    # Allow rendering controls only. Never relay device queries or clipboard commands.
+    return ESCAPES.sub(lambda match: match[0] if SCREEN_ESCAPE.fullmatch(match[0]) else "", screen)
+
+
 def visible_lanes(rows):
     # A launcher can exit after reserving a request but before its host writes the first status.
     originals = {(row["id"], row["agent_session"]) for row in rows}

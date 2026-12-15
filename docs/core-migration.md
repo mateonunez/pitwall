@@ -6,14 +6,14 @@ The goal is to follow the same conversation from prompt to review and recovery w
 
 ## Current boundary
 
-The normal installation still uses tmux. The opt-in Codex PTY host uses [pitwall-core](../runtime/core/src/lib.rs) for lifecycle and review. Both the CLI agent inventory and the web workspace use [one reader](../lib/pitwall_sessions.py) for terminal observations. The tmux hook still owns its state. The PTY trial advanced ahead of the common lifecycle work in the [original roadmap](roadmap.md#core-migration).
+The normal installation still uses tmux. The [standalone dashboard](core-contract.md#standalone-dashboard) is opt-in. The opt-in Codex PTY host uses [pitwall-core](../runtime/core/src/lib.rs) for lifecycle and review. Both the CLI agent inventory and the web workspace use [one reader](../lib/pitwall_sessions.py) for terminal observations. The tmux hook still owns its state. The PTY trial advanced ahead of the common lifecycle work in the [original roadmap](roadmap.md#core-migration).
 
 | Area | What works today | What still needs to pass |
 | --- | --- | --- |
 | Agent state | Codex turn replay runs through the tmux hook, the Rust core and a running PTY. Offline replay also checks a parked Claude worker, failure outcomes, Hermes gateway events and replacement approvals. tmux still resolves workers and gateways. | Check missed events, partial identity and concurrent updates across clients. Preserve title-only attention without granting approval rights. |
 | Discovery | `pitwall sessions` reads tmux and configured native sources. Desktop presence and the read-only App Server pilot have separate evidence. | Reconcile observations only on verified agent and conversation identity. A folder match alone cannot authorize control. |
 | Web and iPhone | Scoped workspace and terminal views, filters, Review, launch, saved agents and source health. The native iPhone client opens the web terminal. | Device acceptance after backgrounding, a source outage and a reconnect. Revalidate alerts and project boundaries. |
-| CLI, dashboard and Island | `ls`, the dashboard and live Island lanes use tmux. Island can also load the shared recovery archive. | Show native observations where supported. Keep tmux-only navigation and actions tied to tmux. Check selections, shortcuts and linked panes. |
+| CLI, dashboard and Island | `ls`, the default dashboard and live Island lanes use tmux. The standalone dashboard can open Local PTY lanes. Island can also load the shared recovery archive. | Show native observations where supported. Keep tmux-only navigation and actions tied to tmux. Check selections, shortcuts and linked panes. |
 | Terminal control | tmux and opt-in PTY support input. The PTY host can outlive the web service. | Recheck delivery after backgrounding on a physical device. |
 | Recovery | The archive combines inactive conversations. Named bookmarks and workspace recipes still use tmux. | Check a cold start and downgrade with real agent histories before rollout. |
 | Other surfaces | Review changes and Projections, Neovim, plugins, usage, alerts, labels, worktrees, tabs and Automanaged retain existing integration paths. | Recheck those paths on each compatible backend. Document unsupported operations and keep existing keys and formats. |
@@ -29,7 +29,23 @@ Keep one draft PR. Each row is a separately testable increment. Record local ver
 | 3. Share views | CLI and web terminal reader integrated locally | Lose each source in turn. Keep healthy scoped observations, surface availability and reject stale actions. Then compare state, counts and review on dashboard, Island and iPhone. |
 | 4. Move tmux decisions | Isolated decision trial complete | Replayed unordered permissions and partial child identities. Compared client counts. Selected one conditional writer per binding. Keep POSIX on installed tmux while the native writer is test-only. |
 | 5. Unify actions and recovery | Isolated recovery checks implemented | Test each capability against exact runtime, conversation and request or result. Restore after an isolated server or host exit. Keep legacy saved data readable by the previous version. |
-| 6. Qualify rollout | Pending | Exercise tmux only, PTY only and mixed setups on macOS and Linux where supported. Verify physical iPhone and Island, cold start, idle cost, packaging, downgrade and synthetic screenshots. Record the decision on defaults before release. |
+| 6. Qualify rollout | Local macOS trial in progress | Exercise tmux only, PTY only and mixed setups on macOS and Linux where supported. Verify physical iPhone and Island, cold start, idle cost, packaging, downgrade and synthetic screenshots. Record the decision on defaults before release. |
+
+## Portability across the suite
+
+A terminal emulator displays a client. A multiplexer manages windows, panes and focus. A terminal host owns the running process, screen and input lease. The agent supplies conversation and turn evidence. tmux currently fills several of these roles. A new emulator can run the standalone client through a normal interactive TTY before it has any window integration.
+
+| User workflow | Shared behavior | Optional integration and acceptance check |
+| --- | --- | --- |
+| Find a lane in the CLI, dashboard, Web, Island or editor | Apply the authorized scope, preserve source health and use the exact observation ID for selection. Show unread independently of work. | Add focus only if the destination can be verified. Test duplicate folder names, linked panes, resorting and unavailable sources. |
+| Read and respond from a terminal or phone | Preview without taking input. The owner checks the current binding, request and lease. A read acknowledges a particular result. | Test two clients, a replaced question, a disconnected writer, a stale result and a reconnect. Never retry an uncertain input. |
+| Save and reopen a project | Keep conversation identity, bookmark revision and recovery separate from the current layout. | Restore tabs and splits only with a compatible manager. Test missing folders, active conversations and an older saved record. |
+| Use project tools | Resolve repository scope from the selected project. Keep Review, Projections, diff and editor commands independent of pane numbering. | Gate window creation or focus separately. Test parent folders, several repositories and unavailable tools. |
+| Check usage, alerts and extensions | Keep local feature IDs and lifecycle events independent of the UI. Honor opt-out. Reuse the plugin process contract. | Verify one count per action, no prompts or paths, offline behavior, and no duplicate notification when multiple clients observe one result. |
+
+**Rollout order.** First run the standalone dashboard against the same Local PTY host as Web. Then compare read-only state and counts across the dashboard, Island and Web in a mixed registry. Move one verified action at a time, beginning with favorite and mark read. Follow with recovery, project tools and plugin views. Keep the existing tmux palette until its shortcuts, selections, settings and extension workflows have replacements. A second multiplexer should first prove discovery, stable identity and guarded focus on a disposable workspace. Enable input only when ownership and stale-target rejection are demonstrated.
+
+**Current pilot.** The standalone dashboard reads one explicitly selected private registry. It shares the Local PTY inventory, screen filter and host actions with the existing clients. It has no dependency on a terminal brand, a web listener or a tmux pane. The tmux palette remains the only dashboard with workspace management, settings and plugin views. The standalone client has no implicit access to the tmux inventory. A user with local filesystem access to the registry sees all its lanes, independent of any narrower web scope.
 
 ## Comparing lifecycle decisions
 

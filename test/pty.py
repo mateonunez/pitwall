@@ -407,10 +407,169 @@ def test_reconnect(env, state, projects, tmux):
         assert (state.parent / "prompt-launches").read_text().splitlines() == ["launched"]
 
 
+def test_dashboard(env, state, project):
+    import fcntl
+    import select
+    import struct
+    import termios
+    sys.path.insert(0, str(ROOT / "lib"))
+    from pitwall_pty import PtyLanes, safe_screen
+
+    from pitwall_terminal import split_keys
+    assert split_keys(b"abc\x14", b"\x14") == (b"abc", b"\x14", False)
+    assert split_keys(b"\x14\x14t", b"\x14") == (b"\x14t", b"", False)
+    assert split_keys(b"\x14 ", b"") == (b"\x14 ", b"", False)
+    assert split_keys(b"\x14x", b"\x14") == (b"\x14x", b"", False)
+    assert safe_screen("\033]52;c;secret\a\033[6n\033[32mOK") == "\033[32mOK"
+    private = state.parent / "standalone"
+    private.mkdir()
+    settings = private / "pitwall/settings"
+    settings.mkdir(parents=True)
+    (settings / "keyboard-layout").write_text("colemak\n")
+    trap = private / "tmux"
+    trap.write_text('#!/bin/sh\ntouch "$XDG_STATE_HOME/tmux-called"\nexit 1\n')
+    trap.chmod(0o700)
+    env = dict(env, TERM="xterm-256color", XDG_STATE_HOME=str(private), PITWALL_FEATURE_USAGE="on",
+               PITWALL_TERMINAL_PREFIX="C-t", XDG_CONFIG_HOME=str(private),
+               PATH=f"{private}{os.pathsep}{env['PATH']}")
+    for key in ("TMUX", "TMUX_PANE", "PITWALL_FROM_ISLAND"):
+        env.pop(key, None)
+    api = PtyLanes(private / "lanes", HOST)
+    target = api.start(dict(name="gallery", workspace="studio"), str(project), api.agent(env), str(uuid4()), env)
+    row = until(lambda: api.row(target), lambda r: r["state"] == "idle")
+    stream = "a" * 43
+    api.action(row, "attach", stream=stream)
+    master, slave = os.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    saved = termios.tcgetattr(slave)
+    command = [ROOT / "bin/pitwall", "dash", "--pty-state", api.directory, "--pty-host", HOST]
+    process = subprocess.Popen(command, env=env, cwd=project, stdin=slave, stdout=slave, stderr=slave)
+
+    def see(text):
+        output = b""
+        end = time.monotonic() + 5
+        while text not in output and time.monotonic() < end:
+            if select.select([master], [], [], 0.1)[0]:
+                output += os.read(master, 16384)
+        assert text in output, (text, output[-500:])
+
+    try:
+        see(b"Codex fixture ready")
+        os.write(master, b"missing")
+        see(b"No matches")
+        os.write(master, b"\x1b")
+        see(b"gallery")
+        os.write(master, b"\r")
+        see(b"In use elsewhere")
+        api.action(row, "frame", stream=stream)
+        api.action(row, "detach", stream=stream)
+        os.write(master, b"\033OC")
+        see(b"favorite")
+        os.write(master, b"*")
+        until(lambda: api.row(target), lambda r: r["favorite"])
+        os.write(master, b"\r")
+        see(b"\033[?2004")
+        os.write(master, b"hello\r")
+        see(b"Gallery received hello")
+        os.write(master, b"\x14")
+        time.sleep(0.2)
+        os.write(master, b" ")
+        see(b"Lanes")
+        see(b"Codex fixture ready")
+        for chord in (b"\x14t", b"\x1d"):
+            os.write(master, b"\r")
+            see(b"\033[?2004")
+            os.write(master, chord)
+            see(b"Lanes")
+            see(b"Codex fixture ready")
+        api.action(row, "event", event="UserPromptSubmit", turn="first")
+        api.action(row, "event", event="Stop", turn="first")
+        see(b"unread")
+        os.write(master, b"\033OC")
+        see(b"k mark read")
+        api.action(row, "event", event="UserPromptSubmit", turn="second")
+        api.action(row, "event", event="Stop", turn="second")
+        os.write(master, b"k")
+        see(b"no longer available")
+        see(b"unread")
+        assert api.row(target)["unread"]
+        os.write(master, b"\033OC")
+        see(b"k mark read")
+        os.write(master, b"k")
+        until(lambda: api.row(target), lambda r: not r["unread"])
+        os.write(master, b"\033OC")
+        see(b"a new lane")
+        os.write(master, b"a")
+        see(b"Start Codex?")
+        os.write(master, b"y")
+        see(b"Codex fixture ready")
+        os.write(master, b"exit\r")
+        see(b"Lanes")
+        os.write(master, b"\t")
+        see(b"Enter resume")
+        os.write(master, b"\r")
+        see(b"Resume saved")
+        os.write(master, b"\x1b")
+        see(b"Tab views")
+        os.write(master, b"\x1b")
+        see(b"\033[?1049l")
+        assert process.wait(timeout=4) == 0
+        restored = termios.tcgetattr(slave)
+        # Darwin sets PENDIN when returning to canonical input.
+        restored[3] &= ~getattr(termios, "PENDIN", 0)
+        assert restored == saved
+        assert not (private / "tmux-called").exists()
+        assert len(api.lanes()) == 2 and api.row(target)["pane_pid"]
+        events = [e for log in (private / "pitwall/features").glob("*.log") for e in log.read_text().splitlines()]
+        for key in ("pty-dashboard", "pty-search", "pty-favorite", "pty-busy", "pty-mark-read"):
+            assert events.count(key) == 1, events
+        assert all(e.startswith("pty-") and "hello" not in e and "missing" not in e for e in events)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+        os.close(slave)
+        api.action(row, "takeover")
+        api.action(row, "attach", stream=stream)
+        api.action(row, "input", text="exit\r", stream=stream)
+        until(lambda: api.row(target), lambda r: r["state"] == "gone")
+
+
+def test_host_counts(env, state, project):
+    from sys import path
+    path.insert(0, str(ROOT / "lib"))
+    from pitwall_pty import PtyLanes
+
+    lanes = PtyLanes(state, HOST)
+    for enabled in ("off", "on"):
+        scoped = dict(env, PITWALL_FEATURE_USAGE=enabled, XDG_STATE_HOME=str(state.parent / enabled))
+        target = lanes.start({"name": "private", "workspace": "test"}, str(project), lanes.agent(scoped),
+                             str(uuid4()), scoped, prompt="never save this prompt")
+        row = until(lambda: lanes.row(target), lambda x: x["state"] == "idle")
+        stream = "a" * 43
+        lanes.action(row, "attach", stream=stream)
+        lanes.action(row, "frame", stream=stream)
+        lanes.action(row, "detach", stream=stream)
+        for event in ("UserPromptSubmit", "PreToolUse", "Stop", "Stop"):
+            lanes.action(row, "event", event=event, turn="first")
+        assert lanes.row(target)["unread"]
+        lanes.action(row, "attach", stream=stream)
+        lanes.action(row, "input", stream=stream, text="exit\r")
+        until(lambda: lanes.row(target), lambda x: x["state"] == "gone")
+        folder = Path(scoped["XDG_STATE_HOME"]) / "pitwall/features"
+        counts = [event for log in sorted(folder.glob("*.log")) for event in log.read_text().splitlines()]
+        expected = ["pty-start", "pty-idle", "pty-attach", "pty-detach", "pty-working", "pty-done",
+                    "pty-attach", "pty-exit"]
+        assert counts == (expected if enabled == "on" else []), counts
+
+
 with tempfile.TemporaryDirectory(prefix="pw-pty-", dir="/tmp") as directory:
     env, state, projects, tmux = prepare(directory)
     try:
+        test_dashboard(env, state, projects[0])
         test_reconnect(env, state, projects, tmux)
+        test_host_counts(env, state, projects[0])
     finally:
         subprocess.run(tmux + ["kill-server"], env=env, capture_output=True)
         for marker in state.glob("*/host.pid"):
@@ -419,4 +578,4 @@ with tempfile.TemporaryDirectory(prefix="pw-pty-", dir="/tmp") as directory:
                     os.kill(int(marker.read_text()), signal.SIGTERM)
             except ProcessLookupError:
                 pass
-print("Local PTY launch, scope, isolation, request guard, resize, reattach and crash recovery passed.")
+print("Standalone dashboard, local PTY launch, scope, isolation, request guard, resize, reattach and crash recovery passed.")

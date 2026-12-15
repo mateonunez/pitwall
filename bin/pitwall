@@ -30,6 +30,7 @@ pitwall: see and steer coding agents from tmux
   pitwall send @N <text>    write to a lane's agent and send it
   pitwall next              jump to the next lane that is asking or done (cycles)
   pitwall dash              the dashboard (prefix Space opens it in a popup); board is the old name
+  pitwall dash --pty-state DIR [--pty-host PATH]  open the standalone terminal dashboard for a private local registry
   pitwall stats [@N]        model, context and tokens per lane, from the agents' transcripts
   pitwall features         local feature counts for the last 7 and 30 days and all time
   pitwall island [--check | --restart | --stop]  open or manage the optional macOS workspace
@@ -1737,7 +1738,9 @@ case ${1:-} in
   send) shift; cmd_send "$@" ;;
   seen) shift; cmd_seen "$@" ;;
   next) shift; cmd_next "${1:-}" ;;
-  dash | board) exec "$DIR/bin/pitwall-dash" ;;
+  dash | board)
+    if [ "$#" -gt 1 ]; then shift; exec python3 -I "$DIR/lib/pitwall_terminal.py" "$@"; fi
+    exec "$DIR/bin/pitwall-dash" ;;
   _lanes) lanes '' '' --dashboard ;;
   stats) shift; [ "${2:-}" = --plain ] || feature_use lane-stats; cmd_stats "$@" ;;
   features) shift; feature_report "$@" ;;

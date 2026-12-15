@@ -2,7 +2,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -158,6 +158,37 @@ fn nonblocking(fd: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
+// Use the same private UTC day files as pitwall features. Never record agent data.
+fn count(feature: &'static str) {
+    if env::var("PITWALL_FEATURE_USAGE").as_deref() != Ok("on") {
+        return;
+    }
+    let Some(state) = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return;
+    };
+    let dir = state.join("pitwall/features");
+    if fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(mut log) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(format!("{}.log", now() / 86400)))
+    {
+        let _ = log.write_all(format!("{feature}\n").as_bytes());
+    }
+}
+
 struct Host {
     status: Status,
     controller: Option<(String, Instant)>,
@@ -191,6 +222,7 @@ impl Host {
                 if let Some(event) =
                     hook_event(&request.event).filter(|_| is_session(&request.session))
                 {
+                    let previous = self.status.lifecycle.state();
                     let effect = self.status.lifecycle.apply(
                         event,
                         &request.session,
@@ -203,6 +235,16 @@ impl Host {
                     }
                     if effect != Effect::Unchanged {
                         self.status.persist(&self.path)?;
+                        let state = self.status.lifecycle.state();
+                        if state != previous {
+                            match state {
+                                State::Idle => count("pty-idle"),
+                                State::Working => count("pty-working"),
+                                State::Asking => count("pty-asking"),
+                                State::Done => count("pty-done"),
+                                State::Live | State::Gone => {}
+                            }
+                        }
                     }
                 }
             }
@@ -211,12 +253,17 @@ impl Host {
                     && request.stream.len() == 43 =>
             {
                 if self.controller.is_some() && !owns_terminal {
+                    count("pty-busy");
                     return Ok(json!({"busy": true}));
+                }
+                if !owns_terminal {
+                    count("pty-attach");
                 }
                 self.controller = Some((request.stream, Instant::now() + CONTROL_LEASE));
             }
             "detach" => {
                 if owns_terminal {
+                    count("pty-detach");
                     self.controller = None;
                 }
             }
@@ -249,6 +296,7 @@ impl Host {
                             pixel_height: 0,
                         };
                         self.master.resize(size)?;
+                        count("pty-resize");
                         parser.screen_mut().set_size(size.rows, size.cols);
                     }
                     _ => return Err("invalid terminal action".into()),
@@ -354,6 +402,11 @@ fn serve(
         ))),
     };
     let mut child = pair.slave.spawn_command(command)?;
+    count(if session.is_empty() {
+        "pty-start"
+    } else {
+        "pty-resume"
+    });
     drop(pair.slave);
     let parser = host.parser.clone();
     let stop_output = shutdown.clone();
@@ -413,6 +466,7 @@ fn serve(
     }
     shutdown.store(true, Ordering::Relaxed);
     let _ = output.join();
+    count("pty-exit");
     host.status.lifecycle.exit(now());
     host.status.persist(status_path)?;
     result

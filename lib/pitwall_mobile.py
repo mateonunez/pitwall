@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pitwall_archive import RecoveryArchive, SavedLane, in_recovery_scope, native_scope, recovery_key
 from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
-from pitwall_pty import PROMPT_LIMIT, PtyLanes, TARGET as PTY_TARGET
+from pitwall_pty import ESCAPES, PROMPT_LIMIT, safe_screen, PtyLanes, TARGET as PTY_TARGET
 from pitwall_sessions import terminal_inventory
 from pitwall_tmux import read_lanes
 
@@ -104,8 +104,6 @@ CURRENT_RESULT = (f"#{{?{RESULT_SAVED},#{{@pitwall_result_since}}:{RESULT_GENERA
 FRAME = ("#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} "
          "#{?#{==:#{cursor_flag},0},0,1} #{?keypad_cursor_flag,1,0} #{?keypad_flag,1,0} #{?bracket_paste_flag,1,0}")
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
-SCREEN_ESCAPE = re.compile(r"\x1b\[[0-9;:]*[ABCDEFGHJKXdfm]|[\r\x08]")
-ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 TEXT_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
@@ -930,7 +928,7 @@ def terminal_frame(args, env, row, *, request=None, stream=None):
     if row.get("backend") == "pty":
         frame = args.pty.action(row, "frame", request=request, stream=stream)
         # Keep the same screen encoding as tmux and ignore terminal device commands.
-        frame["screen"] = ESCAPES.sub(lambda match: match[0] if SCREEN_ESCAPE.fullmatch(match[0]) else "", frame["screen"])
+        frame["screen"] = safe_screen(frame["screen"])
         return frame
     pane = row["id"]
     output = in_pane(args, env, row, f"display-message -p -t {pane} '{FRAME}'; capture-pane -ep -t {pane}")

@@ -71,6 +71,8 @@ Run `pitwall sessions` to see the local agent inventory, from tmux and, on macOS
 
 For the [local PTY trial](docs/core-contract.md#local-pty-trial), pass `--pty-state` and the same private state directory to `pitwall sessions`. The workspace shows which terminal source is unavailable while continuing to show lanes from the other source.
 
+To open the [standalone dashboard](docs/core-contract.md#standalone-dashboard) without tmux, run `pitwall dash --pty-state /absolute/path/to/registry`. Add `--pty-host /absolute/path/to/pitwall-pty` to enable Codex launch and resume. Plain `pitwall dash` keeps the existing tmux dashboard.
+
 On macOS, `pitwall desktop` lists conversations held by the local server bundled with ChatGPT Desktop. Choose an ID and run `pitwall desktop open ID` to open it in the app. Use `pitwall desktop --json` for the Desktop list alone.
 
 This experiment uses the Desktop process's open writer-lock files. Desktop can hold a conversation while it is idle or while another chat is selected. The list includes titles when they are available in the local Codex index. It reads no transcripts and reports no turn or approval state.

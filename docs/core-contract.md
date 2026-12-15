@@ -81,3 +81,23 @@ Pitwall can show Waiting, Working and Review. A process without observed hooks s
 When the process exits, the lane is **Ended**. **Resume** uses the exact Codex conversation
 ID when Pitwall observed it. It opens a new terminal with the conversation saved by Codex.
 The old terminal screen exists in memory only while its host runs.
+
+### Standalone dashboard
+
+With a release host built as above, choose an existing private registry or create an empty one.
+
+```sh
+state="$HOME/.local/state/pitwall/pty"
+mkdir -p -m 700 "$state"
+bin/pitwall dash --pty-state "$state" --pty-host "$PWD/runtime/pty/target/release/pitwall-pty"
+```
+
+Use a normal interactive terminal with Python 3.9+ and curses. The dashboard reads every lane in that registry. Use the same Codex home and trusted hook configuration as the host for resume. Omitting `--pty-host` disables launch and resume. Live terminals still accept input after an explicit attach.
+
+- Type to filter. Move with arrows, Ctrl-J/K or Ctrl-N/E. Press Enter to attach, then Ctrl-] to return. An existing writer retains control.
+- To mirror a Ctrl-T prefix, set `PITWALL_TERMINAL_PREFIX=C-t` in the standalone client profile. Inside a lane, press Ctrl-T then Space or lowercase t to return to the dashboard. Press Ctrl-T twice for a literal Ctrl-T. The default has no prefix.
+- Press → then * to toggle favorite, or → then K to mark read (lowercase k with Colemak). The host rejects a changed result. Esc backs out of actions, search and the dashboard in turn.
+- With a host and Codex available, → then a starts Codex in the selected project after confirmation. With no lane selected it uses the current directory. Tab switches to Archive. Enter followed by y resumes a saved conversation there. An ended process without a conversation ID cannot resume.
+- Use `pitwall features` in the same state environment to inspect local counters. Dashboard opens, searches, favorites and read actions use fixed `pty-` names. Refreshes and preview text stay out of the counters. Set `PITWALL_FEATURE_USAGE=off` before starting the client and host to disable their counters.
+
+See [portability across the suite](core-migration.md#portability-across-the-suite) for the remaining client and multiplexer checks.
