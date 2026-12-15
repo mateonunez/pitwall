@@ -123,7 +123,7 @@ prune_empty() {
 # Reconcile before choosing a workspace, including tabs that are still visible to a client.
 reconcile_monitors() (
   watch_filter='#{&&:#{==:#{@pitwall_harness},claude},#{&&:#{@pitwall_monitors},#{&&:#{!=:#{@pitwall_monitor_tasks},-},#{@pitwall_monitor_tasks}}}}'
-  watch_rows="#{pane_id}$TAB#{@pitwall_session}$TAB#{@pitwall_monitors}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{@pitwall_monitor_tasks}$TAB#{@pitwall_transcript}"
+  watch_rows="#{pane_id}$TAB#{@pitwall_session}$TAB#{@pitwall_monitors}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{@pitwall_monitor_tasks}$TAB#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-}$TAB#{@pitwall_transcript}"
   if [ "$#" -eq 0 ]; then
     set -- -a
   else
@@ -132,13 +132,25 @@ reconcile_monitors() (
   rows=$(tmux list-panes "$@" -f "$watch_filter" -F "$watch_rows" 2>/dev/null) || return 0
   [ -n "$rows" ] || return 0
   printf '%s\n' "$rows" | python3 -I "$DIR/lib/pitwall_monitor.py" |
-    while read -r pane sid total shell tasks left shell_left remaining; do
+    while read -r pane sid total shell tasks source left shell_left remaining; do
       guard="#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:#{@pitwall_monitor_tasks},$tasks},#{&&:#{==:#{@pitwall_monitors},$total},#{==:#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0},$shell}}}}"
+      guard="#{&&:$guard,#{==:#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-},$source}}"
       applied=$(tmux if-shell -F -t "$pane" "$guard" \
         "set -p -t '$pane' @pitwall_monitors '$left'; set -p -t '$pane' @pitwall_shell_monitors '$shell_left'; set -p -t '$pane' @pitwall_monitor_tasks '$remaining'; display-message -p yes" 2>/dev/null) || continue
       [ "$applied" = yes ] || continue
       feature_use monitor-finished
       [ "$left" != 0 ] || feature_use monitor-exit-finished
+    done
+)
+
+# Recheck parked Claude jobs on workspace changes, including turns already in flight.
+reconcile_claude_jobs() (
+  [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/jobs" ] || return 0
+  tmux list-panes -a -f '#{&&:#{==:#{@pitwall_harness},claude},#{?pane_dead,0,1}}' \
+    -F '#{@pitwall_session} #{window_id} #{pane_id} #{@pitwall_state} #{@pitwall_since}' 2>/dev/null |
+    python3 -I "$DIR/lib/pitwall_claude.py" 2>/dev/null |
+    while read -r job; do
+      printf '{"session_id":"%s"}' "$job" | TMUX_PANE='' "$HOOK" ParkedStatus claude
     done
 )
 
@@ -218,6 +230,7 @@ route_lock() {
 
 cmd_route() (
   [ "$(tmux show -gqv @pitwall_automanaged)" = on ] || return 0
+  [ "$#" -gt 0 ] || reconcile_claude_jobs
   route_lock || return 0
   reconcile_monitors "$@"
   idle_after=$(tmux show -gqv @pitwall-idle-after)

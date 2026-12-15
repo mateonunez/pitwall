@@ -2,7 +2,7 @@
 
 Pitwall's native macOS companion lives at the MacBook notch. On a display without a notch, it floats below the menu bar.
 
-The compact island shows how many lanes need attention, how many are active, or whether the workspace is idle. The other side shows the highest current usage percentage and its provider. Click to open the workspace. Search finds agent lanes and ordinary tmux tabs by name, original project, task or agent. The workspace puts Pitwall favorites first and shows the selected lane's approval question alongside cached Claude and Codex limits.
+The compact island shows how many lanes need attention, how many are active, or whether the workspace is idle. The other side shows the highest current usage percentage and its provider. Click to open the workspace. Search finds agent lanes and ordinary tmux tabs by name, original project, task or agent. The workspace puts Pitwall favorites first and shows the selected lane's approval question alongside cached Claude and Codex limits. **Needs you** includes requests and unread failures. **Unread** also includes results whose watcher is still running.
 
 ## Open Island
 
@@ -24,7 +24,7 @@ Run `pitwall island` again to open the workspace. Outside tmux, the first launch
 | `Return` | Open the highlighted pane or tab from the search field or results, or review a saved lane |
 | `Tab` / `Shift-Tab` | Move between controls. The results list has one Tab stop. In recovery confirmation, Tab moves between Cancel and Resume when Resume is available. |
 | `Space` | Activate the focused button |
-| `Command-1`–`5` | All, Needs you, Review, Recover, or Archive |
+| `Command-1`–`5` | All, Needs you, Unread, Recover, or Archive |
 | `Command-Return` | Open the next waiting or unread lane when Next is available, or confirm the reviewed recovery |
 | `Command-R` | Refresh the workspace or reload the recovery list |
 | `Escape` | Back out of recovery confirmation, then the search and view, then collapse |

@@ -42,15 +42,22 @@ struct Lane: Decodable, Equatable, Identifiable {
     var origin: String?
     var server: String?
     var agentSession: String?
+    var displayState: String?
+    var unread: Bool?
+    var actionTarget: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, state, session, window, harness, task, monitoring, failed, favorite, urgent, folder
         case labels, question, choices, draft, tab, origin, server
         case agentSession = "agent_session"
+        case displayState = "display_state"
+        case unread
+        case actionTarget = "action_target"
     }
 
     var project: String { origin.flatMap { $0.isEmpty ? nil : $0 } ?? session }
-    var isUnread: Bool { state == "done" }
+    var isUnread: Bool { unread ?? (state == "done") }
+    var needsAttention: Bool { status == .needsYou || (status == .failed && isUnread) }
 
     var statusTitle: String? {
         switch status {
@@ -61,16 +68,26 @@ struct Lane: Decodable, Equatable, Identifiable {
     }
 
     var status: Status? {
-        switch state {
+        switch displayState ?? legacyDisplayState {
         case "asking": .needsYou
         case "working": .working
-        case "gone": nil
-        case _ where failed == true: .failed
-        case _ where monitoring == true: .monitoring
-        case _ where draft == true: .draft
+        case "failed": .failed
+        case "monitoring": .monitoring
+        case "draft": .draft
         case "done": .done
         case "idle": .idle
         default: nil
+        }
+    }
+
+    private var legacyDisplayState: String {
+        // An older CLI may still be installed next to this Island build.
+        switch state {
+        case "asking", "working", "gone": state
+        case _ where failed == true: "failed"
+        case _ where monitoring == true: "monitoring"
+        case _ where draft == true: "draft"
+        default: state
         }
     }
 
@@ -107,9 +124,11 @@ struct SavedLane: Equatable {
     let server: String
     let record: String
     let updatedAt: Date?
-    let inArchive: Bool
+    var archiveID: String? = nil
+    var backend = "tmux"
+    var available = true
 
-    static func parse(_ output: String, on server: String, archive: Bool = false) -> [Self] {
+    static func parse(_ output: String, on server: String) -> [Self] {
         output.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard fields.count == 9, !fields[1].isEmpty else { return nil }
@@ -118,7 +137,23 @@ struct SavedLane: Equatable {
             }
             return Self(sessionID: String(fields[1]), folder: String(fields[2]), session: String(fields[3]),
                         window: String(fields[5]), harness: String(fields[0]), server: server, record: String(line),
-                        updatedAt: updatedAt, inArchive: archive)
+                        updatedAt: updatedAt)
+        }
+    }
+
+    static func parseArchive(_ output: String) throws -> [Self] {
+        struct Entry: Decodable {
+            let id, receiptKey, agent, name, workspace, folder, backend: String
+            let updatedAt: Int64
+            let available: Bool
+        }
+        let entries = try JSONDecoder().decode([Entry].self, from: Data(output.utf8))
+        return entries.map { entry in
+            let date = (0...253_402_300_799).contains(entry.updatedAt)
+                ? Date(timeIntervalSince1970: Double(entry.updatedAt)) : nil
+            return Self(sessionID: entry.receiptKey, folder: entry.folder, session: entry.workspace,
+                        window: entry.name, harness: entry.agent, server: "", record: "", updatedAt: date,
+                        archiveID: entry.id, backend: entry.backend, available: entry.available)
         }
     }
 }
@@ -132,7 +167,7 @@ enum WorkspaceItem: Equatable, Identifiable {
         switch self {
         case .lane(let lane): lane.id
         case .tab(let tab): tab.id
-        case .saved(let saved): "saved:\(saved.sessionID)"
+        case .saved(let saved): "saved:\(saved.archiveID ?? saved.sessionID)"
         }
     }
 
@@ -163,7 +198,9 @@ enum WorkspaceItem: Equatable, Identifiable {
         case .tab(let tab): Self.location(tab.session, tab.window, tab.command)
         case .saved(let saved):
             Self.location(saved.session, saved.window, [saved.harness.capitalized,
-                saved.inArchive ? saved.updatedAt?.formatted(.dateTime.month(.abbreviated).day().hour().minute().second()) : nil
+                saved.backend == "pty" ? "Local PTY" : nil,
+                saved.available ? nil : "Unavailable",
+                saved.archiveID != nil ? saved.updatedAt?.formatted(.dateTime.month(.abbreviated).day().hour().minute().second()) : nil
             ].compactMap { $0 }.joined(separator: " · "))
         }
     }
@@ -257,7 +294,7 @@ struct PitwallSnapshot: Equatable {
     }
 
     var attention: Int {
-        distinctLanes.count { $0.status == .needsYou || ($0.status == .failed && $0.state == "done") }
+        distinctLanes.count(where: \.needsAttention)
     }
     var active: Int { distinctLanes.count { $0.status == .working || $0.status == .monitoring } }
 
@@ -331,7 +368,8 @@ struct PitwallSnapshot: Equatable {
 
     static func jump(to item: WorkspaceItem?, on server: String, pitwall: String, environment: [String: String]) throws -> Int32 {
         let target = item.map { [$0.lane == nil ? "--tab" : "--pane", $0.id] } ?? ["--next"]
-        let output = try IslandCommand.run(pitwall, ["go"] + target + [server], environment, includeErrors: true)
+        let binding = item?.lane?.actionTarget.map { [$0] } ?? []
+        let output = try IslandCommand.run(pitwall, ["go"] + target + [server] + binding, environment, includeErrors: true)
         let text = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard output.status == 0, let pid = Int32(text), pid > 0 else {
             throw JumpError(message: text.isEmpty ? "The selection could not be opened." : text)
@@ -339,19 +377,29 @@ struct PitwallSnapshot: Equatable {
         return pid
     }
 
-    static func savedLanes(on server: String, archive: Bool = false, pitwall: String,
+    static func savedLanes(on server: String?, archive: Bool = false, pitwall: String,
                            environment: [String: String]) throws(JumpError) -> [SavedLane] {
-        let arguments = ["--list", "--server", server] + (archive ? ["--all"] : [])
-        return SavedLane.parse(try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment),
-                               on: server, archive: archive)
+        if archive {
+            let arguments = ["archive", "--json"] + (server.map { ["--server", $0] } ?? [])
+            let output = try recoveryCommand(arguments, pitwall: pitwall, environment: environment)
+            do {
+                return try SavedLane.parseArchive(output)
+            } catch {
+                throw JumpError(message: "Pitwall returned an unreadable archive.")
+            }
+        }
+        guard let server else { return [] }
+        let output = try recoveryCommand(["restore", "--list", "--server", server],
+                                         pitwall: pitwall, environment: environment)
+        return SavedLane.parse(output, on: server)
     }
 
     static func resume(
         _ lane: SavedLane, pitwall: String, environment: [String: String]
     ) throws(JumpError) {
-        let arguments = ["--one", lane.sessionID, "--server", lane.server, "--record", lane.record]
-            + (lane.inArchive ? ["--closed"] : [])
-        _ = try recoveryCommand(["restore"] + arguments, pitwall: pitwall, environment: environment)
+        let arguments = lane.archiveID.map { ["archive", "--resume", $0] }
+            ?? ["restore", "--one", lane.sessionID, "--server", lane.server, "--record", lane.record]
+        _ = try recoveryCommand(arguments, pitwall: pitwall, environment: environment)
     }
 
     static func bookmark(_ arguments: [String], pitwall: String, environment: [String: String]) throws(JumpError) -> String {

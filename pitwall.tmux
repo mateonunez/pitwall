@@ -33,14 +33,14 @@ AGENT=$(opt @pitwall-agents '^(claude|[0-9.]+|codex|gemini|qwen|opencode|grok|pi
 tmux set -g @pitwall_agent_regex "$AGENT"
 AGENT='#{@pitwall_agent_regex}'
 
-# A lane is a pane running an agent; a window can hold several. A pane's state: the hook's word when there is
-# one, else read from the pane title: Codex writes "[ ! ] Action Required" while it waits for you and prefixes a braille
-# spinner while it works; Claude prefixes a star glyph, ✳ at rest. Hermes runs as python, titled "hermes …".
+# A lane is a pane running an agent; a window can hold several. Codex's title can show pending async questions
+# while its hooks still report an active turn. Its spinner can also identify a resumed thread before the first hook.
 TITLE_ASKING='#{m/r:^(● )?[[] [!.] []] Action Required( |$),#{pane_title}}'
 TITLE_WORKING='#{m/r:^(● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷],#{pane_title}}'
-# A resumed Codex thread can change before a hook identifies it. Its spinner still describes this pane.
-CODEX_TITLE_WORKING="#{&&:#{==:#{pane_current_command},codex},#{&&:$TITLE_WORKING,#{!=:#{@pitwall_state},asking}}}"
-tmux set -g @pitwall-state-fmt "#{?$CODEX_TITLE_WORKING,working,#{?#{@pitwall_state},#{@pitwall_state},#{?$TITLE_ASKING,asking,#{?$TITLE_WORKING,working,#{?#{m/r:$AGENT,#{pane_current_command}},#{?#{m/r:^[✶✻✽✢·*],#{pane_title}},working,idle},#{?$HERMES_TITLE,idle,}}}}}}"
+CODEX_PANE='#{==:#{pane_current_command},codex}'
+CODEX_TITLE_ASKING="#{&&:$CODEX_PANE,$TITLE_ASKING}"
+CODEX_TITLE_WORKING="#{&&:$CODEX_PANE,#{&&:$TITLE_WORKING,#{!=:#{@pitwall_state},asking}}}"
+tmux set -g @pitwall-state-fmt "#{?$CODEX_TITLE_ASKING,asking,#{?$CODEX_TITLE_WORKING,working,#{?#{@pitwall_state},#{@pitwall_state},#{?$TITLE_ASKING,asking,#{?$TITLE_WORKING,working,#{?#{m/r:$AGENT,#{pane_current_command}},#{?#{m/r:^[✶✻✽✢·*],#{pane_title}},working,idle},#{?$HERMES_TITLE,idle,}}}}}}}"
 
 # Codex can finish a turn without Stop. Recover only after seeing a busy title for the same tracked turn.
 CODEX_WORKING='#{&&:#{==:#{pane_current_command},codex},#{&&:#{==:#{@pitwall_harness},codex},#{==:#{@pitwall_state},working}}}'
@@ -49,6 +49,15 @@ TITLE_TURN='#{?#{@pitwall_turn},#{@pitwall_turn},#{@pitwall_since}}'
 TITLE_ARMED="#{==:#{@pitwall_codex_title_turn},$TITLE_TURN}"
 tmux set -g @pitwall-codex-title-rest "#{&&:$CODEX_WORKING,#{?$TITLE_ACTIVE,0,1}}"
 tmux set-hook -gw 'pane-title-changed[79]' "
+  if -F '#{!=:$CODEX_TITLE_ASKING,#{?#{@pitwall_codex_title_attention},1,0}}' {
+    if -F '$CODEX_TITLE_ASKING' {
+      set -p @pitwall_codex_title_attention 1
+    } {
+      set -pu @pitwall_codex_title_attention
+      if -F '#{==:#{E:@pitwall-state-fmt},working}' { run-shell -b \"'$DIR/bin/pitwall-tick'\" }
+    }
+    run-shell -b \"'$DIR/bin/pitwall' _lane-changed '#{window_id}'\"
+  }
   if -F '$CODEX_WORKING' {
     if -F '$TITLE_ACTIVE' {
       if -F '#{?$TITLE_ARMED,0,1}' { set -pF @pitwall_codex_title_turn '$TITLE_TURN' }

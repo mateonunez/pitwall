@@ -1,7 +1,8 @@
 import { laneAction } from './controls.js';
 import { element, laneKey, laneLabel, laneRow, laneStateLabel, timeLabel, usageCards } from './components.js';
-import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup } from './design.mjs';
+import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup, sourceNotice } from './design.mjs';
 import {
+  controlledRequest,
   controlling,
   embeddedTerminal as embedded,
   interruptedInputNotice,
@@ -74,6 +75,7 @@ const embeddedRecovery = query.get('view') === 'recovery' && Boolean(window.Reac
 const embeddedLaunch = query.get('view') === 'launch' && Boolean(window.ReactNativeWebView);
 const embeddedReview = query.get('view') === 'review' && Boolean(window.ReactNativeWebView);
 let requestedLane = query.get('lane');
+const requestedConversation = query.get('conversation');
 const alertRequest = query.get('request');
 const alertReview = query.get('review');
 const attentionLink = alertRequest !== null || (query.get('filter') === 'attention' && !query.has('mode'));
@@ -91,6 +93,7 @@ let workspaceFrame = 0;
 let checkedAt;
 let terminalEvents;
 let terminalLane;
+const requestChangedNotice = 'Request changed · Enable input to continue';
 let terminalNotice = '';
 let requestFlow = false;
 let reviewJob;
@@ -99,22 +102,29 @@ let staleReview;
 let reviewNotice = '';
 const pendingFavorites = new Set();
 const receipts = createReceiptStore(embedded || embeddedRecovery || embeddedLaunch);
-const openProjectLaunch = projectLaunch(receipts, {
+
+function previewConversationMatches(lane, conversation) {
+  // A local terminal link can be created before the first Codex event supplies an ID.
+  return (lane.conversation ?? '') === conversation || (lane.backend === 'pty' && conversation === '');
+}
+
+const launchAgent = projectLaunch(receipts, {
   embedded: embeddedLaunch,
-  async openTerminal({ terminal: target, conversation }, commit) {
+  async openTerminal({ terminal: target, conversation, state }, commit, { preview }) {
     if (embeddedLaunch) {
-      if (commit()) window.ReactNativeWebView.postMessage(`open-launch-terminal:${target}`);
+      if (commit()) window.ReactNativeWebView.postMessage(`open-launch-terminal:${target}:${conversation ?? ''}`);
       return;
     }
     await refresh();
-    const lane = latest?.lanes.find((item) => item.terminal === target && item.conversation === conversation);
+    const lane = latest?.lanes.find((item) => item.terminal === target
+      && (state === 'setup' || previewConversationMatches(item, conversation)));
     if (!lane) throw new Error('Agent no longer available');
-    if (commit()) openTerminal(lane, { preview: true });
+    if (commit()) openTerminal(lane, { preview });
   },
 });
 const review = reviewQueue({
   openTerminal(lane) {
-    if (embeddedReview) window.ReactNativeWebView.postMessage(`open-review-terminal:${lane.terminal}`);
+    if (embeddedReview) window.ReactNativeWebView.postMessage(`open-review-terminal:${lane.terminal}:${lane.conversation ?? ''}`);
     else openTerminal(lane, { preview: true });
   },
   embedded: embeddedReview,
@@ -237,8 +247,8 @@ function displayLanes() {
     : latest.lanes;
   const matches = findLanes(workspace, laneSearch.value, filter);
   let visible = 0;
-  for (const [name, { states }] of Object.entries(laneGroups)) {
-    const lanes = lanesInGroup(matches, states);
+  for (const name of Object.keys(laneGroups)) {
+    const lanes = lanesInGroup(matches, name, filter);
     visible += lanes.length;
     byId(`${name}-section`).hidden = !lanes.length;
     replaceText(byId(`${name}-count`), String(lanes.length));
@@ -250,6 +260,7 @@ function displayLanes() {
           openTerminal,
           latest.control && lane.terminal ? setFavorite : null,
           pendingFavorites.has(lane.terminal),
+          launchAgent.resume,
         ),
       ),
     );
@@ -262,8 +273,8 @@ function displayLanes() {
 
 function showTerminalHeading() {
   terminalFavorite.hidden = !terminalLane || !latest.control;
-  newAgentButton.hidden = !terminalLane || !latest.control;
-  terminalBookmark.hidden = !terminalLane?.conversation || !latest.bookmarks;
+  newAgentButton.hidden = !terminalLane || !latest.control || terminalLane.backend === "pty";
+  terminalBookmark.hidden = !terminalLane?.conversation || !latest.bookmarks || terminalLane.backend === "pty";
   if (!terminalLane) return;
   replaceText(byId('terminal-title'), terminalLane.name);
   replaceText(byId('terminal-context'), laneContext(terminalLane));
@@ -303,7 +314,7 @@ async function setFavorite(lane) {
   displayLanes();
   showTerminalHeading();
   try {
-    const response = await laneAction('favorite', { lane: lane.terminal, favorite: !lane.favorite });
+    const response = await laneAction('favorite', { lane: lane.terminal, conversation: lane.conversation ?? '', favorite: !lane.favorite });
     if (!response.ok) throw new Error('Favorite unavailable');
     await refresh();
   } catch {
@@ -379,10 +390,12 @@ function display(snapshot, fresh = false) {
   byId('launch-open').hidden = !snapshot.control;
   if (activeLane) {
     const changedConversation = (activeLane.conversation ?? '') !== (terminalLane.conversation ?? '');
+    const firstConversation = activeLane.backend === 'pty' && !terminalLane.conversation && activeLane.conversation;
     if (activeLane.state === 'asking' && terminalLane.state !== 'asking') reviewNotice = '';
     if (reviewed && activeLane.review && activeLane.review !== reviewed) reviewNotice = '';
     terminalLane = activeLane;
     if (changedConversation) {
+      if (!embedded) history.replaceState(history.state, '', privateTerminalLink(activeLane, location.href));
       terminalEvents?.close();
       terminalEvents = undefined;
       clearTakeover();
@@ -391,9 +404,19 @@ function display(snapshot, fresh = false) {
       staleReview = undefined;
       reviewNotice = '';
       requestFlow = false;
-      previewTerminal(interruptedInputNotice() || 'Agent session changed · Enable input to continue');
+      previewTerminal(interruptedInputNotice() || (firstConversation ? '' : 'Agent session changed · Enable input to continue'));
       clearHistory();
       selectTerminalDraft(activeLane.terminal, activeLane.conversation);
+    }
+    const request = controlledRequest();
+    const waitingForAnswer = activeLane.state === 'asking';
+    if ((request && (!waitingForAnswer || activeLane.request !== request)) ||
+      (activeLane.backend === "pty" && controlling() && waitingForAnswer && !request)) {
+      previewTerminal(interruptedInputNotice() || (waitingForAnswer ? requestChangedNotice : ''));
+    } else if (!waitingForAnswer && terminalNotice === requestChangedNotice) {
+      terminalEvents?.close();
+      terminalEvents = undefined;
+      previewTerminal('');
     }
     requestFlow ||= activeLane.state === 'asking';
   }
@@ -401,7 +424,9 @@ function display(snapshot, fresh = false) {
   showTerminalActivity();
   configureNotifications(snapshot.push);
   replaceText(byId('workspace'), snapshot.workspace);
-  replaceText(byId('lane-total'), snapshot.lanes.length + (snapshot.lanes.length === 1 ? ' lane' : ' lanes'));
+  const total = snapshot.lanes.length + (snapshot.lanes.length === 1 ? ' lane' : ' lanes');
+  const notice = sourceNotice(snapshot.sources);
+  replaceText(byId('lane-total'), notice ? total + ' · ' + notice : total);
   byId('lane-total').hidden = false;
   byId('dashboard').hidden = false;
   if (lanesChanged) {
@@ -410,11 +435,13 @@ function display(snapshot, fresh = false) {
     showSwitchOptions();
     if (terminal.open) showTerminalLanes();
   }
-  const linkedLane = requestedLane && snapshot.lanes.find((item) => item.terminal === requestedLane);
+  const linkedLane = requestedLane && snapshot.lanes.find((item) =>
+    item.terminal === requestedLane && (requestedConversation === null || (item.conversation ?? '') === requestedConversation ||
+      (query.get('mode') === 'preview' && !alertLink && previewConversationMatches(item, requestedConversation))));
   if (requestedLane && (fresh || (linkedLane && !alertLink))) {
     const lane = linkedLane;
     requestedLane = null;
-    if (alertReview !== null && (lane?.state !== 'done' || lane.review !== alertReview)) {
+    if (alertReview !== null && (!lane?.unread || lane.state === 'failed' || lane.review !== alertReview)) {
       clearTerminalLink();
       replaceText(byId('lane-action-status'), 'This unread result is no longer available.');
     } else if (attentionLink && (lane?.state !== 'asking' || (alertRequest && lane.request !== alertRequest))) {
@@ -551,7 +578,7 @@ function connect() {
 function connectTerminal() {
   if (!terminal.open || !terminalLane || document.hidden || !navigator.onLine || terminalEvents || controlling())
     return;
-  const lane = encodeURIComponent(terminalLane.terminal);
+  const previewTarget = new URLSearchParams({ lane: terminalLane.terminal, conversation: terminalLane.conversation ?? '' });
   const abort = new AbortController();
   let stream;
   let retryStreamAt = -Infinity;
@@ -588,7 +615,7 @@ function connectTerminal() {
     polling = true;
     const before = liveFrames;
     try {
-      const response = await fetch(`/api/terminal/preview?lane=${lane}`, {
+      const response = await fetch(`/api/terminal/preview?${previewTarget}`, {
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(6000)]),
       });
       if (!response.ok) throw new Error('Terminal preview unavailable');
@@ -615,7 +642,7 @@ function connectTerminal() {
   }
   function openStream() {
     stream?.close();
-    const source = new EventSource(`/api/terminal?lane=${lane}&heartbeat=1`);
+    const source = new EventSource(`/api/terminal?${previewTarget}&heartbeat=1`);
     stream = source;
     retryStreamAt = performance.now() + 8000;
     const isCurrent = () => terminalEvents === connection && stream === source;
@@ -753,6 +780,7 @@ async function refresh({ recent = false } = {}) {
       const detail = {
         'tmux-unavailable': 'tmux unavailable',
         'pitwall-not-loaded': 'Pitwall not loaded in tmux',
+        'codex-unavailable': 'Codex App Server unavailable',
       }[workspaceStatus];
       if (!workspaceStreamIsFresh()) status('offline', detail);
       return;
@@ -783,6 +811,7 @@ function privateTerminalLink(lane, base = location.origin) {
   link.searchParams.delete('request');
   link.searchParams.delete('review');
   link.searchParams.set('lane', lane.terminal);
+  link.searchParams.set('conversation', lane.conversation ?? '');
   link.searchParams.set('mode', 'preview');
   return link.href;
 }
@@ -802,6 +831,7 @@ for (const notice of uiUpdates) {
 function clearTerminalLink() {
   const url = new URL(location.href);
   url.searchParams.delete('lane');
+  url.searchParams.delete('conversation');
   url.searchParams.delete('mode');
   url.searchParams.delete('request');
   url.searchParams.delete('review');
@@ -853,7 +883,8 @@ function recoveryRow(target, lane, pending, isCurrent) {
   const notice = byId('recovery-status');
   const row = element('li', '', 'lane saved-lane');
   const copy = element('div', '', 'lane-copy');
-  const context = lane ? laneContext(lane) : pending.dispatched ? 'Resume requested' : 'Pending resume';
+  const context = lane ? [laneContext(lane), lane.available === false ? 'Unavailable' : ''].filter(Boolean).join(' · ')
+    : pending.dispatched ? 'Resume requested' : 'Pending resume';
   const metadata = element('span', context, 'lane-meta');
   row.dataset.find = `${name} ${context}`.toLowerCase();
   copy.append(element('strong', name), metadata);
@@ -866,6 +897,7 @@ function recoveryRow(target, lane, pending, isCurrent) {
   const resume = element('button', pending?.dispatched ? 'Check lane' : pending ? 'Check status' : 'Resume', 'control');
   const dismiss = element('button', 'Clear check', 'control');
   resume.type = dismiss.type = 'button';
+  resume.disabled = lane?.available === false && !pending;
   resume.setAttribute('aria-label', pending?.dispatched ? `Check lane for ${name}`
     : pending ? `Check resume status for ${name}` : `Resume ${name}`);
   dismiss.setAttribute('aria-label', `Clear resume status check for ${name}`);
@@ -898,16 +930,18 @@ function recoveryRow(target, lane, pending, isCurrent) {
     const entry = receipts.get(target);
     if (entry?.dispatched) {
       try {
-        const key = target.slice('restore:'.length);
-        const response = await fetch(`/api/recovery/progress?key=${key}`, { signal: AbortSignal.timeout(6000) });
+        const progressURL = target.startsWith('restore:pty:')
+          ? `/api/launch/progress?request=${entry.request}`
+          : `/api/recovery/progress?key=${target.slice('restore:'.length)}`;
+        const response = await fetch(progressURL, { signal: AbortSignal.timeout(6000) });
         if (!response.ok) throw new Error('Lane status unavailable');
         const progress = await response.json();
         if (!clickIsCurrent()) return;
         if (progress.state === 'ready') {
           if (terminalTarget === progress.terminal) {
             receipts.save(target);
-            if (embeddedRecovery) window.ReactNativeWebView.postMessage(`open-recovery-terminal:${terminalTarget}`);
-            else location.assign(privateTerminalLink({ terminal: terminalTarget }));
+            if (embeddedRecovery) window.ReactNativeWebView.postMessage(`open-recovery-terminal:${terminalTarget}:${progress.conversation ?? ''}`);
+            else location.assign(privateTerminalLink({ terminal: terminalTarget, conversation: progress.conversation }));
             return;
           }
           terminalTarget = progress.terminal;
@@ -992,7 +1026,7 @@ async function openRecovery() {
   if (!isCurrent()) return;
   const pending = new Map(receipts.restores());
   for (const lane of saved) {
-    const target = `restore:${lane.receiptKey}`;
+    const target = `restore:${lane.backend === 'pty' ? 'pty:' : ''}${lane.receiptKey}`;
     recoveryRows.append(recoveryRow(target, lane, pending.get(target), isCurrent));
     pending.delete(target);
   }
@@ -1013,32 +1047,60 @@ const bookmarkSave = byId('bookmark-save');
 const bookmarkList = byId('bookmark-list');
 const bookmarkStatus = byId('bookmarks-status');
 const bookmarkConfirm = byId('bookmark-confirm');
+const bookmarkEdit = byId('bookmark-edit');
+const newName = byId('bookmark-new-name');
+const bookmarkSubmit = byId('bookmark-resume');
 let bookmarkView;
+
+function bookmarkListView(view) {
+  bookmarkEdit.hidden = bookmarkConfirm.hidden = true;
+  bookmarkForm.hidden = bookmarkList.hidden = false;
+  replaceText(bookmarkStatus, '');
+  view.trigger?.focus();
+}
+
+function confirmBookmark(view, action) {
+  view.action = action;
+  bookmarkList.hidden = bookmarkForm.hidden = bookmarkEdit.hidden = true;
+  bookmarkConfirm.hidden = false;
+  const deleting = action === 'delete';
+  replaceText(bookmarkSubmit, deleting ? 'Delete bookmark' : 'Resume bookmark');
+  replaceText(bookmarkStatus, deleting
+    ? 'Delete “' + view.selected + '”? Conversations and running agents will stay intact.'
+    : 'Resume ' + view.selected + '? Already running conversations stay open.');
+  byId('bookmark-cancel').focus();
+}
 
 async function loadBookmarks(view, success = '') {
   try {
-    const response = await fetch('/api/bookmarks', { signal: AbortSignal.timeout(6000) });
+    const response = await fetch('/api/bookmarks?revisions=1', { signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw new Error('Bookmarks unavailable');
-    const names = await response.json();
+    const names = Object.entries(await response.json());
     if (bookmarkView !== view) return;
-    bookmarkList.replaceChildren(...names.map((name) => {
+    bookmarkList.replaceChildren(...names.map(([name, revision]) => {
       const row = element('li', '', 'lane saved-lane');
       const copy = element('div', '', 'lane-copy');
       const button = element('button', 'Resume', 'control');
       button.type = 'button';
       button.setAttribute('aria-label', `Resume ${name}`);
-      button.addEventListener('click', () => {
-        if (view.busy) return;
-        view.selected = name;
-        view.trigger = button;
-        bookmarkConfirm.hidden = false;
-        bookmarkList.hidden = true;
-        bookmarkForm.hidden = true;
-        replaceText(bookmarkStatus, `Resume ${name}? Already running conversations stay open.`);
-        byId('bookmark-cancel').focus();
-      });
+      const edit = element('button', '⋯', 'control control-icon control-quiet');
+      edit.type = 'button';
+      edit.setAttribute('aria-label', 'Edit bookmark ' + name);
+      for (const trigger of [button, edit]) {
+        trigger.addEventListener('click', () => {
+          if (view.busy) return;
+          Object.assign(view, { selected: name, revision, trigger });
+          if (trigger === button) return confirmBookmark(view, 'resume');
+          bookmarkList.hidden = bookmarkForm.hidden = true;
+          bookmarkEdit.hidden = false;
+          replaceText(bookmarkStatus, '');
+          newName.value = name;
+          newName.focus();
+          newName.select();
+        });
+      }
       copy.append(element('strong', name));
-      row.append(copy, button);
+      row.append(copy, button, edit);
       return row;
     }));
     bookmarkList.hidden = !names.length;
@@ -1055,11 +1117,13 @@ function showBookmarks(lane) {
   replaceText(title, lane ? `Bookmark ${lane.name}` : 'Bookmarks');
   replaceText(bookmarkSave, lane ? 'Bookmark this lane' : 'Bookmark all lanes');
   bookmarkName.value = '';
+  bookmarkEdit.hidden = true;
   bookmarkForm.hidden = false;
   bookmarkConfirm.hidden = true;
   bookmarkList.hidden = true;
   bookmarkList.replaceChildren();
   replaceText(bookmarkStatus, lane ? '' : 'Loading bookmarks…');
+  if (compactWorkspace.matches) workspaceMore.open = false;
   bookmarks.showModal();
   if (lane) bookmarkName.focus();
   if (!lane) loadBookmarks(view);
@@ -1070,27 +1134,32 @@ async function useBookmark(action, name, button) {
   if (!view || view.busy) return;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     replaceText(bookmarkStatus, 'Use letters, numbers, periods, underscores or dashes.');
-    bookmarkName.focus();
+    (action === 'rename' ? newName : bookmarkName).focus();
     return;
   }
   view.busy = true;
   button.disabled = true;
   const details = view.lane ? { lane: view.lane.terminal, conversation: view.lane.conversation } : {};
   const isCurrent = () => bookmarkView === view && bookmarks.open;
-  replaceText(bookmarkStatus, action === 'save' ? 'Saving bookmark…' : 'Resuming bookmark…');
+  if (action !== 'save') details.revision = view.revision;
+  if (action === 'rename') {
+    details.target = name;
+    name = view.selected;
+  }
+  replaceText(bookmarkStatus, action === 'resume' ? 'Resuming bookmark…' : 'Updating bookmarks…');
   try {
     const response = await laneAction('bookmark', { action, name, ...details }, isCurrent);
     if (!response?.ok) throw new Error('Bookmark action unavailable');
     const { message } = await response.json();
     if (!isCurrent()) return;
+    if (action !== 'save') bookmarkListView(view);
     replaceText(bookmarkStatus, message);
-    if (action === 'resume') {
-      bookmarkConfirm.hidden = true;
-      bookmarkList.hidden = false;
-      bookmarkForm.hidden = false;
-      view.trigger.focus();
-      refresh();
-    } else if (!view.lane) await loadBookmarks(view, message);
+    if (action === 'resume') refresh();
+    else if (!view.lane) {
+      if (action === 'save') bookmarkName.value = '';
+      await loadBookmarks(view, message);
+      if (isCurrent()) (bookmarkList.querySelector('button') || bookmarkSave).focus();
+    }
   } catch {
     if (isCurrent()) replaceText(bookmarkStatus, 'Could not confirm. Check the bookmarks or workspace before retrying.');
   } finally {
@@ -1106,18 +1175,22 @@ bookmarkForm.addEventListener('submit', (event) => {
   event.preventDefault();
   useBookmark('save', bookmarkName.value.trim(), bookmarkSave);
 });
+bookmarkEdit.addEventListener('submit', (event) => {
+  event.preventDefault();
+  useBookmark('rename', newName.value.trim(), byId('bookmark-rename'));
+});
+byId('bookmark-delete').addEventListener('click', () => {
+  if (!bookmarkView.busy) confirmBookmark(bookmarkView, 'delete');
+});
 bookmarkConfirm.addEventListener('submit', (event) => {
   event.preventDefault();
-  useBookmark('resume', bookmarkView.selected, byId('bookmark-resume'));
+  useBookmark(bookmarkView.action, bookmarkView.selected, bookmarkSubmit);
 });
-byId('bookmark-cancel').addEventListener('click', () => {
-  if (bookmarkView.busy) return;
-  bookmarkConfirm.hidden = true;
-  bookmarkList.hidden = false;
-  bookmarkForm.hidden = false;
-  replaceText(bookmarkStatus, '');
-  bookmarkView.trigger.focus();
-});
+for (const cancel of ['bookmark-back', 'bookmark-cancel']) {
+  byId(cancel).addEventListener('click', () => {
+    if (!bookmarkView.busy) bookmarkListView(bookmarkView);
+  });
+}
 
 let newAgentLane;
 let newAgentDialog;
@@ -1193,7 +1266,7 @@ byId('new-agent-form').addEventListener('submit', async (event) => {
   newAgentKind.disabled = true;
   newAgentDismiss.hidden = true;
   try {
-    const response = await agentRequest(target, 'start', { lane: lane.terminal, agent: newAgentKind.value }, isCurrent);
+    const response = await agentRequest(target, 'start', { lane: lane.terminal, conversation: lane.conversation ?? '', agent: newAgentKind.value }, isCurrent);
     if (!response || !isCurrent()) return;
     if (!response.ok) {
       const detail = await response.text();
@@ -1334,7 +1407,7 @@ reviewButton.addEventListener('click', async () => {
   reviewNotice = '';
   showTerminalActivity();
   try {
-    const response = await laneAction('review', { lane: job.terminal, review: job.review }, () => reviewJob === job);
+    const response = await laneAction('review', { lane: job.terminal, conversation: job.conversation ?? '', review: job.review }, () => reviewJob === job);
     if (!response || reviewJob !== job) return;
     if (response.ok) {
       reviewed = job.review;
@@ -1407,7 +1480,7 @@ if (embeddedRecovery) {
   openRecovery();
 } else if (embeddedLaunch) {
   document.body.dataset.view = 'launch';
-  openProjectLaunch();
+  launchAgent.open();
 } else {
   if (query.get('view') === 'review') {
     if (embeddedReview) document.body.dataset.view = 'review';

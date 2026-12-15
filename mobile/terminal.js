@@ -1,3 +1,4 @@
+import { fitTerminalCells } from './design.mjs';
 import { createDraftStore } from './drafts.mjs';
 import { laneAction } from './controls.js';
 
@@ -59,7 +60,7 @@ export function saveLaunchDraft(request, text) {
 
 export function moveLaunchDraft(request, { terminal, conversation }) {
   const text = drafts.get(`launch:${request}`)?.text;
-  const key = `${terminal}/${conversation}`;
+  const key = conversation ? `${terminal}/${conversation}` : terminal;
   if (text && drafts.get(key)) return false;
   if (text) drafts.save(key, text);
   saveLaunchDraft(request, '');
@@ -84,7 +85,7 @@ export function selectTerminalDraft(target, conversation = '') {
 function updateSize() {
   let size = fontSize;
   const { terminal, frame } = session ?? {};
-  if (terminal && frame && fit && measure) {
+  if (terminal && frame && !frame.pty && fit && measure) {
     const style = getComputedStyle(viewer);
     const width = viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     // tmux still owns the character grid. Fit changes only how large those cells are drawn here.
@@ -100,6 +101,7 @@ function updateSize() {
   byId('terminal-size').value = `${size} px`;
   byId('terminal-smaller').disabled = size === minSize;
   byId('terminal-larger').disabled = size === maxSize;
+  session?.fitGrid?.();
 }
 
 function revealCaret() {
@@ -117,6 +119,10 @@ function revealCaret() {
   else if (x + cellWidth > right) viewer.scrollLeft += x + cellWidth - right;
   if (y < view.top + 8) viewer.scrollTop += y - view.top - 8;
   else if (y + cellHeight > bottom) viewer.scrollTop += y + cellHeight - bottom;
+}
+
+export function controlledRequest() {
+  return session?.request;
 }
 
 export function controlling() {
@@ -165,6 +171,7 @@ export function stopControl() {
   previous.abort.abort();
   clearTimeout(previous.timer);
   clearTimeout(previous.watchdog);
+  clearTimeout(previous.resizeTimer);
   byId('terminal-ctrl').setAttribute('aria-pressed', 'false');
   screen.replaceChildren();
   show(false);
@@ -175,6 +182,7 @@ export function stopControl() {
 export async function startControl(lane, { report, unavailable, focusInput }) {
   if (session) return;
   const current = {
+    request: lane.state === 'asking' ? lane.request : undefined,
     lane: lane.terminal,
     abort: new AbortController(),
     batches: [],
@@ -199,6 +207,41 @@ export async function startControl(lane, { report, unavailable, focusInput }) {
       failed(current.ready ? 'Input connection stalled' : 'Input connection timed out');
     }, streamTimeout);
   }
+
+  current.fitGrid = () => {
+    clearTimeout(current.resizeTimer);
+    if (!current.frame?.pty || !current.ready || document.hidden) return;
+    current.resizeTimer = setTimeout(async () => {
+      if (session !== current || current.resizing || document.hidden) return;
+      const { frame, terminal } = current;
+      const grid = screen.querySelector('.xterm-screen')?.getBoundingClientRect();
+      if (!grid?.width || !grid.height) return;
+      const style = getComputedStyle(viewer);
+      const width = viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const height = viewer.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      if (width <= 0 || height <= 0) return;
+      const cols = Math.max(24, Math.min(180, fitTerminalCells(width, grid.width, terminal.cols)));
+      const rows = Math.max(8, Math.min(64, fitTerminalCells(height, grid.height, terminal.rows)));
+      if (cols === frame.cols && rows === frame.rows) return;
+      const size = `${cols}x${rows}`;
+      if (current.lastSize === size) return;
+      current.lastSize = size;
+      current.resizing = true;
+      try {
+        const response = await fetch('/api/terminal/resize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Pitwall-Control': current.token },
+          body: JSON.stringify({ lane: lane.terminal, stream: frame.stream, cols, rows }),
+          signal: AbortSignal.any([current.abort.signal, AbortSignal.timeout(3000)]),
+        });
+        if (!response.ok) current.lastSize = undefined;
+      } catch {
+        current.lastSize = undefined;
+      } finally {
+        current.resizing = false;
+      }
+    }, 140);
+  };
 
   function send() {
     if (session !== current || current.busy || !current.ready) return;
@@ -296,6 +339,7 @@ export async function startControl(lane, { report, unavailable, focusInput }) {
     terminal.onData(current.type);
 
     const query = new URLSearchParams({ lane: lane.terminal, conversation: lane.conversation ?? '', heartbeat: '1' });
+    if (current.request) query.set('request', current.request);
     const stream = new EventSource(`/api/terminal/frame?${query}`);
     current.stream = stream;
     watchStream();
@@ -305,19 +349,22 @@ export async function startControl(lane, { report, unavailable, focusInput }) {
       watchStream();
       const resized = current.frame?.cols !== frame.cols;
       current.frame = frame;
+      fitButton.hidden = Boolean(frame.pty);
       current.cursorKeys = frame.cursorKeys;
       if (resized) updateSize();
       terminal.resize(frame.cols, frame.rows);
-      const screenText = frame.screen.replaceAll('\n', '\r\n');
+      const screenText = frame.pty ? frame.screen : frame.screen.replaceAll('\n', '\r\n');
       const reveal = !current.ready || current.revealCaret;
       current.revealCaret = false;
       terminal.write(
-        `${esc}[?25l${esc}[?7l${esc}[0m${esc}[2J${esc}[H${screenText}` +
+        `${esc}[?25l${esc}[?7${frame.pty ? "h" : "l"}${esc}[0m${esc}[2J${esc}[H${screenText}` +
           `${esc}[0m${esc}[?7h${esc}[${frame.y + 1};${frame.x + 1}H` +
           `${esc}[?1${frame.cursorKeys ? 'h' : 'l'}${esc}${frame.keypad ? '=' : '>'}` +
           `${esc}[?2004${frame.bracketedPaste ? 'h' : 'l'}${esc}[?25${frame.cursor ? 'h' : 'l'}`,
         () => {
-          if (reveal && session === current) revealCaret();
+          if (session !== current) return;
+          if (reveal) revealCaret();
+          current.fitGrid();
         },
       );
       if (!current.ready) {
@@ -356,7 +403,7 @@ fitButton.addEventListener('click', () => {
   updateSize();
 });
 new ResizeObserver(() => {
-  if (fit && session?.frame) updateSize();
+  if ((fit || session?.frame?.pty) && session?.frame) updateSize();
   if (session?.terminal?.textarea === document.activeElement) requestAnimationFrame(revealCaret);
 }).observe(viewer);
 

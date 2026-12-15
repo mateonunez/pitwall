@@ -17,21 +17,19 @@ import Testing
 }
 
 @Test func reportsAttentionAndRunningSessionsInOrder() throws {
-    let rows = [
-        ("idle", false, false), ("gone", false, false), ("done", true, false),
-        ("working", false, false), ("done", false, true), ("asking", false, false),
-    ]
-    let json: [[String: Any]] = rows.enumerated().map { index, row in
-        ["id": "%\(index)", "state": row.0, "monitoring": row.1, "failed": row.2,
-         "session": "studio", "window": "build", "harness": "codex", "task": "Review changes"]
-    }
-    let lanes = try JSONDecoder().decode([Lane].self, from: JSONSerialization.data(withJSONObject: json))
-    let snapshot = PitwallSnapshot(lanes: lanes, quotas: [], server: nil)
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../test/fixtures/lane-states.json")
+    let lanes = try JSONDecoder().decode([Lane].self, from: Data(contentsOf: fixture))
+    let gone = Lane(id: "%7", state: "gone", session: "studio", window: "old", harness: "codex", task: "",
+                    monitoring: nil, failed: nil)
+    let snapshot = PitwallSnapshot(lanes: lanes + [lanes[3], gone], quotas: [], server: nil)
 
-    #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .idle])
+    #expect(snapshot.sessions.compactMap(\.status) == [.needsYou, .failed, .working, .monitoring, .done, .idle])
     #expect(snapshot.attention == 2)
     #expect(snapshot.active == 2)
-    #expect(snapshot.sessions.filter(\.isUnread).compactMap(\.statusTitle) == ["Failed · Unread", "Unread · Monitoring"])
+    #expect(IslandModel.Scope.needsYou.includes(.lane(lanes[2])))
+    #expect(IslandModel.Scope.review.includes(.lane(lanes[3])))
+    #expect(snapshot.sessions.filter(\.isUnread).compactMap(\.statusTitle) == ["Failed · Unread", "Unread · Monitoring", "Unread"])
     let acknowledged = Lane(id: "%6", state: "idle", session: "studio", window: "build",
                             harness: "codex", task: "Review changes", monitoring: nil, failed: true)
     let afterReview = PitwallSnapshot(lanes: [acknowledged], quotas: [], server: nil)
