@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
 } from '../mobile/design.mjs';
+
+test('web and iPhone match the shared workspace counts', () => {
+  const rows = JSON.parse(readFileSync(new URL('./fixtures/lane-states.json', import.meta.url)));
+  const lanes = rows.map(({ window: name, display_state: state, monitoring, unread }) => ({ name, state, monitoring, unread }));
+  const names = (filter) => findLanes(lanes, '', filter).map((lane) => lane.name);
+  assert.deepEqual(names('attention'), ['question', 'error']);
+  assert.deepEqual(names('active'), ['running', 'watch']);
+  assert.deepEqual(names('review'), ['error', 'watch', 'result']);
+});
 
 function luminance(color) {
   const [red, green, blue] = color.slice(1).match(/.{2}/g).map((hex) => {

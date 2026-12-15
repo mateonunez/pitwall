@@ -2,11 +2,14 @@
 
 import json
 import os
+import select
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 REPLAY = Path(sys.argv[1]).resolve()
@@ -158,10 +161,113 @@ def normalize(rows):
             row[field] = ids.setdefault(key, len(ids) + 1) if key else None
 
 
+def check_native_writer(tmux, env, socket):
+    writer = REPLAY.with_name("tmux")
+    pane = tmux("new-window", "-dP", "-F", "#{pane_id}", "exec sleep 120")
+    tmux("set", "-pt", pane, "@pitwall_state", "idle", ";", "set", "-pt", pane, "@pitwall_since", "1",
+         ";", "set", "-pt", pane, "@pitwall_session", "fixture", ";", "set", "-pt", pane, "@pitwall_harness", "codex")
+    command = [writer, socket, pane]
+    first = f"UserPromptSubmit {FIRST}\n"
+    for version in ("", "v2"):
+        tmux("set", "-pt", pane, "@pitwall_fixture", version)
+        refused = subprocess.run(command, input=first, env=env, text=True, capture_output=True, timeout=5)
+        assert refused.returncode and "incompatible fixture" in refused.stderr
+    tmux("set", "-pt", pane, "@pitwall_fixture", "v1")
+    turns = (ROOT / "test/fixtures/codex-turns.txt").read_text().splitlines()
+    with subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        for line in turns:
+            event, turn, expected = line.split()
+            proc.stdin.write(f"{event} {turn}\n")
+            proc.stdin.flush()
+            if not select.select([proc.stdout], [], [], 5)[0]:
+                proc.kill()
+                raise AssertionError("Native writer timed out")
+            observed = proc.stdout.readline().strip()
+            if not observed:
+                raise AssertionError(proc.stderr.read())
+            actual = tmux("display", "-pt", pane, "#{@pitwall_state}|#{@pitwall_request}")
+            state, request = actual.split("|")
+            assert state == observed == expected and bool(request) == (state == "asking"), (line, actual)
+        # Another event changes the pane while the Rust owner holds an older receipt.
+        tmux("set", "-pt", pane, "@pitwall_request", "99.1")
+        _, error = proc.communicate("UserPromptSubmit 018d0000-0004-7000-8000-000000000000\n", timeout=5)
+        assert proc.returncode and "stale or uncertain" in error, error
+    assert tmux("display", "-pt", pane, "#{@pitwall_state}|#{@pitwall_request}") == "done|99.1"
+    # Switch writers only for a new event. The previous closed turn stays closed.
+    for event, turn, expected in [("PreToolUse", turns[-1].split()[1], "done"),
+                                  ("UserPromptSubmit", "018d0000-0005-7000-8000-000000000000", "working")]:
+        subprocess.run([ROOT / "bin/pitwall-hook", event, "codex"], env=dict(env, TMUX_PANE=pane),
+                       text=True, input=json.dumps(dict(session_id="fixture", turn_id=turn)), check=True, timeout=5)
+        assert tmux("display", "-pt", pane, "#{@pitwall_state}") == expected
+    # A replacement process in the same pane must invalidate a writer even
+    # when all session fields and state timestamps are identical.
+    tmux("set", "-pt", pane, "@pitwall_state", "idle", ";", "set", "-pt", pane, "@pitwall_since", "1")
+    for option in ("turn", "request", "review_generation"):
+        tmux("set", "-put", pane, "@pitwall_" + option)
+    with subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        proc.stdin.write(first)
+        proc.stdin.flush()
+        if not select.select([proc.stdout], [], [], 5)[0]:
+            proc.kill()
+            raise AssertionError("Native writer timed out")
+        assert proc.stdout.readline().strip() == "working"
+        tmux("respawn-pane", "-kt", pane, "exec sleep 120")
+        _, error = proc.communicate(f"PermissionRequest {FIRST}\n", timeout=5)
+        assert proc.returncode and "stale or uncertain" in error, error
+    assert tmux("display", "-pt", pane, "#{@pitwall_state}") == "working"
+    tmux("kill-window", "-t", pane)
+    print("Private Rust writer, stale receipt rejection and POSIX handoff passed.")
+
+
+def check_clients(tmux, env):
+    sys.path.insert(0, str(ROOT / "lib"))
+    from pitwall_mobile import snapshot
+    from pitwall_sessions import inventory
+
+    rows = json.loads((ROOT / "test/fixtures/lane-states.json").read_text())
+    for row in rows:
+        pane = tmux("new-window", "-dP", "-F", "#{pane_id}", "-n", row["window"], "exec sleep 120")
+        tmux("set", "-pt", pane, "@pitwall_state", row["state"],
+             ";", "set", "-pt", pane, "@pitwall_harness", row["harness"],
+             ";", "set", "-pt", pane, "@pitwall_monitors", str(int(row["monitoring"])),
+             ";", "set", "-pt", pane, "@pitwall_failed", str(int(row["display_state"] == "failed")))
+    tmux("new-session", "-ds", "linked", "exec sleep 120")
+    tmux("link-window", "-ds", "shadow:watch", "-t", "linked:")
+    expected = {r["window"]: (r["display_state"], r["unread"], r["monitoring"]) for r in rows}
+    args = SimpleNamespace(control=False, terminal=False, include_usage=False, workspace="", root=[], exact_root=[])
+    sessions = inventory(env)["sessions"]
+    for lanes in ([s for s in sessions if s["source"] == "tmux"], snapshot(args, env)["lanes"]):
+        assert len(lanes) == len(expected), lanes
+        actual = {r["name"]: (r["state"], r["unread"], r["monitoring"]) for r in lanes}
+        assert actual == expected, actual
+    board = tmux("new-session", "-dP", "-F", "#{pane_id}", "-s", "board", "-x", "160", "-y", "40",
+                 f"env TERM=xterm-256color bash '{ROOT}/bin/pitwall-dash'")
+    for _ in range(60):
+        screen = tmux("capture-pane", "-pt", board)
+        if "◆ 2" in screen and "✓ 3" in screen and any(f"{spin} 2" in screen for spin in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(screen)
+    tmux("send-keys", "-t", board, "C-c")
+    for _ in range(60):
+        if "board" not in tmux("list-sessions", "-F", "#{session_name}").splitlines():
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("Dashboard did not exit")
+    tmux("kill-session", "-t", "linked")
+    for row in rows:
+        tmux("kill-window", "-t", "shadow:" + row["window"])
+    print("CLI, web snapshot and dashboard matched the shared lane fixture.")
+
+
 def compare(directory):
     work = Path(directory).resolve()
     socket = work / "tmux"
-    env = dict(PATH=os.environ["PATH"], HOME=str(work), TMUX=f"{socket},0,0",
+    env = dict(PATH=os.environ["PATH"], HOME=str(work), LANG=os.environ.get("LANG") or "en_US.UTF-8", TMUX=f"{socket},0,0",
                XDG_CONFIG_HOME=str(work / "config"), XDG_STATE_HOME=str(work / "state"),
                XDG_DATA_HOME=str(work / "data"), PITWALL_FEATURE_USAGE="off")
 
@@ -181,6 +287,8 @@ def compare(directory):
     try:
         tmux("set", "-g", "@pitwall-urgent-after", "0", ";", "set", "-g", "@pitwall_quota_at", "4102444800",
              ";", "set", "-g", "@pitwall-state-fmt", "#{@pitwall_state}")
+        check_clients(tmux, env)
+        check_native_writer(tmux, env, Path(directory) / "tmux")
         for agent, name, steps in traces():
             pane = tmux("new-window", "-dP", "-F", "#{pane_id}", "-c", str(work), "exec sleep 120")
             if agent == "codex":

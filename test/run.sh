@@ -502,7 +502,7 @@ python3 -I "$ROOT/test/sessions.py" || fail=1
 if command -v cargo >/dev/null 2>&1; then
   cargo test --locked --manifest-path "$ROOT/runtime/core/Cargo.toml" &&
     cargo test --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" &&
-    cargo build --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" --bins --example shadow --target-dir "$ROOT/runtime/pty/target" &&
+    cargo build --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" --bins --example shadow --example tmux --target-dir "$ROOT/runtime/pty/target" &&
     python3 -I "$ROOT/test/shadow.py" "$ROOT/runtime/pty/target/debug/examples/shadow" &&
     python3 -I "$ROOT/test/pty.py" "$ROOT/runtime/pty/target/debug/pitwall-pty" || fail=1
 fi

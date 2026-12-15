@@ -27,7 +27,7 @@ Keep one draft PR. Each row is a separately testable increment. Record local ver
 | 1. Baseline | In place for the existing tmux suite | Run the isolated integration suite, capture regressions, keep the old install usable, and record coverage gaps above. |
 | 2. Extract lifecycle | Local PTY integrated | Rust tests pass without tmux. Replaying the same 17 events through both adapters agrees on state. Test result identity, unread, review and request ownership independently. |
 | 3. Share views | CLI and web terminal reader integrated locally | Lose each source in turn. Keep healthy scoped observations, surface availability and reject stale actions. Then compare state, counts and review on dashboard, Island and iPhone. |
-| 4. Move tmux decisions | Offline replay includes delegated work and watch expiry | Verify unordered permissions and missing child IDs. Compare effective states and counts on all clients. Select an integration that keeps one writer, the hook budget and the existing POSIX fallback. |
+| 4. Move tmux decisions | Isolated decision trial complete | Replayed unordered permissions and partial child identities. Compared client counts. Selected one conditional writer per binding. Keep POSIX on installed tmux while the native writer is test-only. |
 | 5. Unify actions and recovery | Partial archive and input guards | Test each capability against exact runtime, conversation and request or result. Restore after an isolated server or host exit. Keep legacy saved data readable by the previous version. |
 | 6. Qualify rollout | Pending | Exercise tmux only, PTY only and mixed setups on macOS and Linux where supported. Verify physical iPhone and Island, cold start, idle cost, packaging, downgrade and synthetic screenshots. Record the decision on defaults before release. |
 
@@ -35,10 +35,12 @@ Keep one draft PR. Each row is a separately testable increment. Record local ver
 
 The [replay](../test/shadow.py) sends synthetic events to the POSIX hook in a private tmux server. A [Rust example](../runtime/pty/examples/shadow.rs) independently processes the same facts in memory. It has no access to the server through the test environment. The test compares the expected state, conversation, unread flag, failure outcome, active delegate count, monitor count and changes of request and result identity after each event. Local clocks and process IDs can differ, so the first distinct identity on each side is 1, the next is 2, and so on.
 
-The current set covers 151 observations in 19 traces. A worker fixture gives tmux a background job with no pane hint and gives Rust its expected interactive owner. The recovery record must still belong to that owner. The Hermes fixture uses its existing binding without a pane hint. These cases check routing in tmux and lifecycle after resolution in Rust. Only Codex runs in the local PTY pilot.
+The current set covers 194 observations in 25 traces. A worker fixture gives tmux a background job with no pane hint and gives Rust its expected interactive owner. The recovery record must still belong to that owner. The Hermes fixture uses its existing binding without a pane hint. These cases check routing in tmux and lifecycle after resolution in Rust. Only Codex runs in the local PTY pilot.
 
 | Regression | Check |
 | --- | --- |
+| Repeated permission events kept an old answer valid. | Replace an explicit request in the same turn and without a turn. A reminder keeps the current ID. A paused write loses to a newer permission or foreground generation. |
+| An unknown child closed a group with missing IDs. | Keep the group active until a named child or a parent snapshot supplies sufficient evidence. |
 | A late child closed a newer group of the same size. | Start a new foreground turn and change the delegate ID. The old child cannot complete it or clear the current watch. |
 | An idle hint or failure overtook the next prompt. | Pause each hook before its write. Advance the foreground generation without changing the state label. Both delayed writes must be rejected. |
 | A passive monitor can coexist with an unread result. | Complete the last delegate, expire a native monitor and replay its snapshot. A shell wait survives and reading the result preserves its watch. |
@@ -50,20 +52,27 @@ The current set covers 151 observations in 19 traces. A worker fixture gives tmu
 
 The [background rules](../runtime/core/src/background.rs) take normalized observations from an adapter. Read the foreground generation before collecting a snapshot, then submit it with the session ID. An absent task list keeps the last known delegates. An explicit empty list clears them. The adapter supplies a stable source and monitor key and a deadline. An identical snapshot cannot extend the watch.
 
-The replay measures raw hook state without attached viewers. Title hints, viewer-based acknowledgements and delayed callbacks have separate tmux tests. A repeated permission within an unordered turn is still ambiguous. The PTY revokes input on each permission while tmux preserves the request on repeated waiting notifications. Do not promote the common writer until identity and ordering rules cover those cases.
+The replay measures raw hook state without attached viewers. Title hints, viewer-based acknowledgements and delayed callbacks have separate tmux tests. See [lane state](lane-state.md) for the limits of identity and ordering evidence.
+
+### Step 4 acceptance
+
+- The [shared fixture](../test/fixtures/lane-states.json) has six distinct lanes. The CLI and web snapshot preserve each state, monitor and unread flag. The dashboard renders 2 needing attention, 2 active and 3 unread even with a linked window. The shared web and iPhone filters and the Swift Island model check the same fixture. An unread failure and a monitored result each qualify for two filters.
+- The [native experiment](../runtime/pty/examples/tmux.rs) applies the 17 Codex events to a dedicated test pane and checks the published state and request presence after each. It rejects missing and unknown fixture versions, a changed request and a replacement process. After the writer stops, POSIX keeps the closed turn closed and handles a fresh prompt.
+- Select the writer before dispatch. The installed hook stays POSIX. The Rust executable is a Cargo example with in-memory ownership of a synthetic trace. It does not install hooks or support restoring writer state after restart. [Integration decision](research/core-boundary.md#tmux-writer-decision).
+- Step 5 moves to action and recovery parity. Start with stale targets, simultaneous resume attempts and interrupted delivery. Keep archive compatibility and verify that no retry sends an initial prompt twice.
 
 ## Local checkpoint · 2026-12-15
 
 - The isolated suite passed on macOS, including tmux and the dashboard, inventory, bookmarks, mobile, Rust and Swift. The Island bundle built. Expo exported the iOS bundle. Chromium at 390 and 1280 pixels retained the tmux lane while the PTY directory was unavailable and cleared the warning after recovery.
 - After the recovery path fix, focused hook tests and debug and release PTY integration runs passed. The two terminal adapters produced matching state, unread flags and request and result identity changes across the synthetic trace. After tmux stopped, the scoped archive kept the tmux conversation visible while a separate PTY conversation resumed.
 - The offline replay passed with the default shell and with `dash`. A separate local race check paused a permission hook before its conditional write, delivered a newer request and released the older hook. All five runs kept the newer request and rejected escalation for the old one.
-- [Hook timings and idle samples](research/core-boundary.md#offline-comparison-checkpoint) cover the release build. The [next experiment](research/core-boundary.md#next-integration-experiment) keeps the tmux installation usable without a native executable.
+- [Hook timings and idle samples](research/core-boundary.md#offline-comparison-checkpoint) cover the release build. The [writer decision](research/core-boundary.md#tmux-writer-decision) keeps the tmux installation usable without a native executable.
 - These checks used synthetic agents. Physical iPhone, the installed Island, real agent acceptance on this revision and remote CI remain separate checks.
 
 ## Verification and rollback
 
 - Run `cargo test --locked --manifest-path runtime/core/Cargo.toml` for terminal-independent decisions. The [PTY adapter test](../runtime/pty/src/main.rs) maps the [shared events](../test/fixtures/codex-turns.txt) into that library.
-- To repeat only the comparison, run `cargo build --locked --manifest-path runtime/pty/Cargo.toml --example shadow --target-dir runtime/pty/target` and `python3 -I test/shadow.py runtime/pty/target/debug/examples/shadow`. The test also counts tmux calls on an unchanged tool start for each harness.
+- To repeat only the comparison, run `cargo build --locked --manifest-path runtime/pty/Cargo.toml --example shadow --example tmux --target-dir runtime/pty/target` and `python3 -I test/shadow.py runtime/pty/target/debug/examples/shadow`. The test also counts tmux calls on an unchanged tool start for each harness.
 - Run `sh test/run.sh` with Cargo and Node 22+ present. This includes isolated tmux, [sessions](../test/sessions.py), [HTTP and PTY](../test/pty.py), [bookmarks](../test/bookmarks.py), [mobile](../test/mobile.py) and shared UI tests. Check the log for actual execution of optional suites.
 - On macOS, run `swift test --package-path macos`, `bin/pitwall island --check` and `bin/pitwall island --build-only`. Validate the release PTY binary separately with `python3 -I test/pty.py runtime/pty/target/release/pitwall-pty` after the [release build](core-contract.md#local-pty-trial).
 - Keep tests on separate sockets and private state. Use synthetic data for screenshots. Test process loss with test hosts only. Preserve existing lanes, agent configuration and saved records.

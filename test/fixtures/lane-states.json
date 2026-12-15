@@ -1,0 +1,8 @@
+[
+  {"id": "%0", "session": "fixture", "window": "question", "harness": "claude", "task": "", "state": "asking", "display_state": "asking", "unread": false, "monitoring": true},
+  {"id": "%1", "session": "fixture", "window": "running", "harness": "claude", "task": "", "state": "working", "display_state": "working", "unread": false, "monitoring": true},
+  {"id": "%2", "session": "fixture", "window": "error", "harness": "claude", "task": "", "state": "done", "display_state": "failed", "unread": true, "monitoring": true},
+  {"id": "%3", "session": "fixture", "window": "watch", "harness": "claude", "task": "", "state": "done", "display_state": "monitoring", "unread": true, "monitoring": true},
+  {"id": "%4", "session": "fixture", "window": "result", "harness": "claude", "task": "", "state": "done", "display_state": "done", "unread": true, "monitoring": false},
+  {"id": "%5", "session": "fixture", "window": "seen", "harness": "claude", "task": "", "state": "idle", "display_state": "idle", "unread": false, "monitoring": false}
+]
