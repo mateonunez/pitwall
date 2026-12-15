@@ -1069,7 +1069,18 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert bookmark({"action": "save", "name": "web-all"})[0] == 200
             assert json.loads(get(port, "/api/bookmarks")[1]) == ["web-all", "web-one"]
             assert bookmark(save)[0] == 409
-            assert bookmark({"action": "resume", "name": "web-one"})[0] == 200
+
+            def revisions():
+                return json.loads(get(port, "/api/bookmarks?revisions=1")[1])
+
+            rename = dict(action="rename", name="web-all", target="later", revision=revisions()["web-all"])
+            assert bookmark(dict(rename, target="web-one"))[0] == 409
+            assert bookmark(rename)[0] == 200
+            assert bookmark(dict(rename, action="delete", name="later"))[0] == 409
+            assert bookmark(dict(action="delete", name="later", revision=revisions()["later"]))[0] == 200
+            assert list(revisions()) == ["web-one"]
+            assert bookmark(dict(action="resume", name="web-one", revision="a" * 64))[0] == 409
+            assert bookmark(dict(action="resume", name="web-one", revision=revisions()["web-one"]))[0] == 200
             tmux("kill-pane", "-t", pane)
             status, body = bookmark({"action": "resume", "name": "web-one"})
             assert status == 200 and "1 of 1" in json.loads(body)["message"]

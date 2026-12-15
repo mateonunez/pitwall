@@ -14,8 +14,8 @@ The normal installation still uses tmux. The opt-in Codex PTY host uses [pitwall
 | Discovery | `pitwall sessions` reads tmux and configured native sources. Desktop presence and the read-only App Server pilot have separate evidence. | Reconcile observations only on verified agent and conversation identity. A folder match alone cannot authorize control. |
 | Web and iPhone | Scoped workspace and terminal views, filters, Review, launch, saved agents and source health. The native iPhone client opens the web terminal. | Device acceptance after backgrounding, a source outage and a reconnect. Revalidate alerts and project boundaries. |
 | CLI, dashboard and Island | `ls`, the dashboard and live Island lanes use tmux. Island can also load the shared recovery archive. | Show native observations where supported. Keep tmux-only navigation and actions tied to tmux. Check selections, shortcuts and linked panes. |
-| Terminal control | tmux and opt-in PTY support input. The PTY host can outlive the web service. | Reject stale requests, reused targets and lost ownership. Cover two clients and simulated crashes between delivery and receipt. |
-| Recovery | The archive combines inactive conversations. Named bookmarks and workspace recipes still use tmux. | Test older records, rename, delete, selective and full resume, missing executables, partial failure and concurrent attempts. Never replay a prompt. |
+| Terminal control | tmux and opt-in PTY support input. The PTY host can outlive the web service. | Recheck delivery after backgrounding on a physical device. |
+| Recovery | The archive combines inactive conversations. Named bookmarks and workspace recipes still use tmux. | Check a cold start and downgrade with real agent histories before rollout. |
 | Other surfaces | Review changes and Projections, Neovim, plugins, usage, alerts, labels, worktrees, tabs and Automanaged retain existing integration paths. | Recheck those paths on each compatible backend. Document unsupported operations and keep existing keys and formats. |
 
 ## Delivery order
@@ -28,7 +28,7 @@ Keep one draft PR. Each row is a separately testable increment. Record local ver
 | 2. Extract lifecycle | Local PTY integrated | Rust tests pass without tmux. Replaying the same 17 events through both adapters agrees on state. Test result identity, unread, review and request ownership independently. |
 | 3. Share views | CLI and web terminal reader integrated locally | Lose each source in turn. Keep healthy scoped observations, surface availability and reject stale actions. Then compare state, counts and review on dashboard, Island and iPhone. |
 | 4. Move tmux decisions | Isolated decision trial complete | Replayed unordered permissions and partial child identities. Compared client counts. Selected one conditional writer per binding. Keep POSIX on installed tmux while the native writer is test-only. |
-| 5. Unify actions and recovery | Partial archive and input guards | Test each capability against exact runtime, conversation and request or result. Restore after an isolated server or host exit. Keep legacy saved data readable by the previous version. |
+| 5. Unify actions and recovery | Isolated recovery checks implemented | Test each capability against exact runtime, conversation and request or result. Restore after an isolated server or host exit. Keep legacy saved data readable by the previous version. |
 | 6. Qualify rollout | Pending | Exercise tmux only, PTY only and mixed setups on macOS and Linux where supported. Verify physical iPhone and Island, cold start, idle cost, packaging, downgrade and synthetic screenshots. Record the decision on defaults before release. |
 
 ## Comparing lifecycle decisions
@@ -59,7 +59,13 @@ The replay measures raw hook state without attached viewers. Title hints, viewer
 - The [shared fixture](../test/fixtures/lane-states.json) has six distinct lanes. The CLI and web snapshot preserve each state, monitor and unread flag. The dashboard renders 2 needing attention, 2 active and 3 unread even with a linked window. The shared web and iPhone filters and the Swift Island model check the same fixture. An unread failure and a monitored result each qualify for two filters.
 - The [native experiment](../runtime/pty/examples/tmux.rs) applies the 17 Codex events to a dedicated test pane and checks the published state and request presence after each. It rejects missing and unknown fixture versions, a changed request and a replacement process. After the writer stops, POSIX keeps the closed turn closed and handles a fresh prompt.
 - Select the writer before dispatch. The installed hook stays POSIX. The Rust executable is a Cargo example with in-memory ownership of a synthetic trace. It does not install hooks or support restoring writer state after restart. [Integration decision](research/core-boundary.md#tmux-writer-decision).
-- Step 5 moves to action and recovery parity. Start with stale targets, simultaneous resume attempts and interrupted delivery. Keep archive compatibility and verify that no retry sends an initial prompt twice.
+
+### Step 5 acceptance
+
+- [Local terminals](../test/pty.py) use the same selection for an ended lane and Saved agents. Change a folder within the allowed scope or remove host execute permission and verify that the old action fails. Restart the web service on its assigned port and retry the original request. The synthetic agent counts one prompt delivery across restart, host loss and recovery.
+- Kill the private tmux server and race two archive clients on the same ended Local PTY conversation. Exactly one host starts. [Registry checks](../test/sessions.py) cover an incomplete legacy launch, an exec failure, a stale predecessor and an interrupted reservation. A corrupt record with evidence of a possible host still blocks dispatch.
+- [Bookmark checks](../test/bookmarks.py) race two clients on a legacy tmux snapshot, confirm one pane, restore a fleet with a missing folder, and exercise rename, cancellation and deletion in the real dashboard. [HTTP checks](../test/mobile.py) cover stale revisions, scope, request receipts and interrupted delivery. The bookmark commands preserve agent histories and the existing file layout.
+- The web flow uses **Bookmarks → ⋯**. Chromium at 1280 px and WebKit at 390 px exercised save, rename, cancel and delete with synthetic data. Island still uses the shared archive and its existing tmux bookmark actions. Step 6 covers physical devices and the rollout decision.
 
 ## Local checkpoint · 2026-12-15
 

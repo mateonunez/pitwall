@@ -141,6 +141,37 @@ class Inventory(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         INVENTORY.__globals__["PtyLanes"](directory).lanes(strict=True)
 
+    def test_local_launch_fails_before_dispatch_without_replacing_the_saved_lane(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory).resolve()
+            pty = INVENTORY.__globals__["PtyLanes"](directory, root / "missing-host")
+            source = root / ("a" * 32)
+            source.mkdir()
+            metadata = dict(created=1, window="old", session="demo", folder=str(root))
+            (source / "lane.json").write_text(json.dumps(metadata))
+            (source / "status.json").write_text(json.dumps(dict(exited=True, session=THREAD)))
+            previous = pty.row("pty-" + source.name)
+            partial = root / ("c" * 32)
+            partial.mkdir()
+            (partial / "lane.json").write_text("{")
+            self.assertEqual(pty.lanes(strict=True), [previous])
+            (partial / "tty").touch()
+            with self.assertRaises(ValueError):
+                pty.lanes(strict=True)
+            (partial / "tty").unlink()
+            args = (dict(name="old", workspace="demo"), str(root), "/bin/false", STALE, {})
+            with self.assertRaises(FileNotFoundError):
+                pty.start(*args, previous=previous)
+            self.assertEqual(pty.lanes(strict=True), [previous])
+            interrupted = root / ("b" * 32)
+            interrupted.mkdir()
+            (interrupted / "lane.json").write_text(json.dumps(dict(metadata, previous=previous["id"], resume=THREAD)))
+            visible = INVENTORY.__globals__["visible_lanes"](pty.lanes(strict=True))
+            self.assertEqual(visible, [previous])
+            (source / "lane.json").write_text(json.dumps(dict(metadata, session="changed")))
+            with self.assertRaises(ValueError):
+                pty.start(*args, previous=previous)
+
     def test_inventory_uses_the_tmux_display_states_used_by_web(self):
         fixture = ROOT / "test/fixtures/session-state.json"
         cases = json.loads(fixture.read_text(encoding="utf-8"))

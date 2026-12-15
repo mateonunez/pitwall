@@ -1047,32 +1047,60 @@ const bookmarkSave = byId('bookmark-save');
 const bookmarkList = byId('bookmark-list');
 const bookmarkStatus = byId('bookmarks-status');
 const bookmarkConfirm = byId('bookmark-confirm');
+const bookmarkEdit = byId('bookmark-edit');
+const newName = byId('bookmark-new-name');
+const bookmarkSubmit = byId('bookmark-resume');
 let bookmarkView;
+
+function bookmarkListView(view) {
+  bookmarkEdit.hidden = bookmarkConfirm.hidden = true;
+  bookmarkForm.hidden = bookmarkList.hidden = false;
+  replaceText(bookmarkStatus, '');
+  view.trigger?.focus();
+}
+
+function confirmBookmark(view, action) {
+  view.action = action;
+  bookmarkList.hidden = bookmarkForm.hidden = bookmarkEdit.hidden = true;
+  bookmarkConfirm.hidden = false;
+  const deleting = action === 'delete';
+  replaceText(bookmarkSubmit, deleting ? 'Delete bookmark' : 'Resume bookmark');
+  replaceText(bookmarkStatus, deleting
+    ? 'Delete “' + view.selected + '”? Conversations and running agents will stay intact.'
+    : 'Resume ' + view.selected + '? Already running conversations stay open.');
+  byId('bookmark-cancel').focus();
+}
 
 async function loadBookmarks(view, success = '') {
   try {
-    const response = await fetch('/api/bookmarks', { signal: AbortSignal.timeout(6000) });
+    const response = await fetch('/api/bookmarks?revisions=1', { signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw new Error('Bookmarks unavailable');
-    const names = await response.json();
+    const names = Object.entries(await response.json());
     if (bookmarkView !== view) return;
-    bookmarkList.replaceChildren(...names.map((name) => {
+    bookmarkList.replaceChildren(...names.map(([name, revision]) => {
       const row = element('li', '', 'lane saved-lane');
       const copy = element('div', '', 'lane-copy');
       const button = element('button', 'Resume', 'control');
       button.type = 'button';
       button.setAttribute('aria-label', `Resume ${name}`);
-      button.addEventListener('click', () => {
-        if (view.busy) return;
-        view.selected = name;
-        view.trigger = button;
-        bookmarkConfirm.hidden = false;
-        bookmarkList.hidden = true;
-        bookmarkForm.hidden = true;
-        replaceText(bookmarkStatus, `Resume ${name}? Already running conversations stay open.`);
-        byId('bookmark-cancel').focus();
-      });
+      const edit = element('button', '⋯', 'control control-icon control-quiet');
+      edit.type = 'button';
+      edit.setAttribute('aria-label', 'Edit bookmark ' + name);
+      for (const trigger of [button, edit]) {
+        trigger.addEventListener('click', () => {
+          if (view.busy) return;
+          Object.assign(view, { selected: name, revision, trigger });
+          if (trigger === button) return confirmBookmark(view, 'resume');
+          bookmarkList.hidden = bookmarkForm.hidden = true;
+          bookmarkEdit.hidden = false;
+          replaceText(bookmarkStatus, '');
+          newName.value = name;
+          newName.focus();
+          newName.select();
+        });
+      }
       copy.append(element('strong', name));
-      row.append(copy, button);
+      row.append(copy, button, edit);
       return row;
     }));
     bookmarkList.hidden = !names.length;
@@ -1089,11 +1117,13 @@ function showBookmarks(lane) {
   replaceText(title, lane ? `Bookmark ${lane.name}` : 'Bookmarks');
   replaceText(bookmarkSave, lane ? 'Bookmark this lane' : 'Bookmark all lanes');
   bookmarkName.value = '';
+  bookmarkEdit.hidden = true;
   bookmarkForm.hidden = false;
   bookmarkConfirm.hidden = true;
   bookmarkList.hidden = true;
   bookmarkList.replaceChildren();
   replaceText(bookmarkStatus, lane ? '' : 'Loading bookmarks…');
+  if (compactWorkspace.matches) workspaceMore.open = false;
   bookmarks.showModal();
   if (lane) bookmarkName.focus();
   if (!lane) loadBookmarks(view);
@@ -1104,27 +1134,32 @@ async function useBookmark(action, name, button) {
   if (!view || view.busy) return;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     replaceText(bookmarkStatus, 'Use letters, numbers, periods, underscores or dashes.');
-    bookmarkName.focus();
+    (action === 'rename' ? newName : bookmarkName).focus();
     return;
   }
   view.busy = true;
   button.disabled = true;
   const details = view.lane ? { lane: view.lane.terminal, conversation: view.lane.conversation } : {};
   const isCurrent = () => bookmarkView === view && bookmarks.open;
-  replaceText(bookmarkStatus, action === 'save' ? 'Saving bookmark…' : 'Resuming bookmark…');
+  if (action !== 'save') details.revision = view.revision;
+  if (action === 'rename') {
+    details.target = name;
+    name = view.selected;
+  }
+  replaceText(bookmarkStatus, action === 'resume' ? 'Resuming bookmark…' : 'Updating bookmarks…');
   try {
     const response = await laneAction('bookmark', { action, name, ...details }, isCurrent);
     if (!response?.ok) throw new Error('Bookmark action unavailable');
     const { message } = await response.json();
     if (!isCurrent()) return;
+    if (action !== 'save') bookmarkListView(view);
     replaceText(bookmarkStatus, message);
-    if (action === 'resume') {
-      bookmarkConfirm.hidden = true;
-      bookmarkList.hidden = false;
-      bookmarkForm.hidden = false;
-      view.trigger.focus();
-      refresh();
-    } else if (!view.lane) await loadBookmarks(view, message);
+    if (action === 'resume') refresh();
+    else if (!view.lane) {
+      if (action === 'save') bookmarkName.value = '';
+      await loadBookmarks(view, message);
+      if (isCurrent()) (bookmarkList.querySelector('button') || bookmarkSave).focus();
+    }
   } catch {
     if (isCurrent()) replaceText(bookmarkStatus, 'Could not confirm. Check the bookmarks or workspace before retrying.');
   } finally {
@@ -1140,18 +1175,22 @@ bookmarkForm.addEventListener('submit', (event) => {
   event.preventDefault();
   useBookmark('save', bookmarkName.value.trim(), bookmarkSave);
 });
+bookmarkEdit.addEventListener('submit', (event) => {
+  event.preventDefault();
+  useBookmark('rename', newName.value.trim(), byId('bookmark-rename'));
+});
+byId('bookmark-delete').addEventListener('click', () => {
+  if (!bookmarkView.busy) confirmBookmark(bookmarkView, 'delete');
+});
 bookmarkConfirm.addEventListener('submit', (event) => {
   event.preventDefault();
-  useBookmark('resume', bookmarkView.selected, byId('bookmark-resume'));
+  useBookmark(bookmarkView.action, bookmarkView.selected, bookmarkSubmit);
 });
-byId('bookmark-cancel').addEventListener('click', () => {
-  if (bookmarkView.busy) return;
-  bookmarkConfirm.hidden = true;
-  bookmarkList.hidden = false;
-  bookmarkForm.hidden = false;
-  replaceText(bookmarkStatus, '');
-  bookmarkView.trigger.focus();
-});
+for (const cancel of ['bookmark-back', 'bookmark-cancel']) {
+  byId(cancel).addEventListener('click', () => {
+    if (!bookmarkView.busy) bookmarkListView(bookmarkView);
+  });
+}
 
 let newAgentLane;
 let newAgentDialog;

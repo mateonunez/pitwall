@@ -195,7 +195,7 @@ def codex_snapshot(args):
             "control": False, "bookmarks": False}
 
 
-def snapshot(args, env):
+def snapshot(args, env, control_token=""):
     if getattr(args, "codex_socket", None):
         return codex_snapshot(args)
     pty = getattr(args, "pty", None)
@@ -221,7 +221,7 @@ def snapshot(args, env):
             if row.get("backend") == "pty":
                 lane["backend"] = "pty"
                 if args.control and state == "gone" and row["agent_session"] and pty.agent(env):
-                    lane["resume"] = row["id"]
+                    lane["resume"] = SavedLane.local(row).selection(control_token)
                     lane["conversation"] = conversation_id(row)
             if args.terminal and row["pane_pid"]:
                 lane["terminal"] = terminal_target(row)
@@ -260,19 +260,17 @@ def workspace_tmux_rows(args, env):
         raise
 
 
-def scoped_lane(args, env, target, conversation=None, *, ended=False):
+def scoped_lane(args, env, target, conversation=None):
     if PTY_TARGET.fullmatch(target):
         pty = getattr(args, "pty", None)
         if pty is None:
             raise ValueError("Local terminals are disabled")
         row = pty.row(target)
-        if not native_scope(args, row) or (row["state"] == "gone" if not ended else row["state"] != "gone"):
+        if not native_scope(args, row) or row["state"] == "gone":
             raise ValueError("Terminal unavailable")
         if conversation is not None and conversation_id(row) != conversation:
             raise ValueError("The agent session changed")
         return row
-    if ended:
-        raise ValueError("Invalid local terminal")
     rows = read_lanes(args.workspace, args.root, args.exact_root, env)
     for row in rows:
         if terminal_target(row) == target and row["display_state"] in STATES:
@@ -315,14 +313,22 @@ def saved_lanes(args, env, key):
 
 def bookmark_action(args, env, payload):
     action, name = payload["action"], payload["name"]
-    if action not in ("save", "resume") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+    if action not in ("save", "resume", "rename", "delete") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
         raise ValueError("Invalid bookmark.")
     server = read_command(["tmux", "display-message", "-p", "#{pid}:#{start_time}"], env).strip()
     if not REVIEW_REVISION.fullmatch(server):
         raise ValueError("Workspace unavailable.")
     command = [str(ROOT / "bin/pitwall"), "bookmark", action, name]
+    if action in ("rename", "delete") or (action == "resume" and "revision" in payload):
+        if not RECOVERY_KEY.fullmatch(payload["revision"]):
+            raise ValueError("Invalid bookmark revision.")
+        env = dict(env, PITWALL_BOOKMARK_REVISION=payload["revision"])
     if action == "resume":
         command.extend(("", server))
+    elif action == "rename":
+        command.append(payload["target"])
+    elif action == "delete":
+        return read_command(command, env).strip()
     elif "lane" in payload:
         target, conversation = payload["lane"], payload["conversation"]
         if not TARGET.fullmatch(target) or not RECOVERY_KEY.fullmatch(conversation):
@@ -475,13 +481,6 @@ def start_project(args, env, project, agent, request, backend="tmux", prompt="")
         tagged = ""
     if tagged.strip() != "tagged":
         raise subprocess.TimeoutExpired("confirm new pane", 3)
-
-
-def resume_pty(args, env, target, conversation, request):
-    row = scoped_lane(args, env, target, conversation, ended=True)
-    entry = SavedLane("pty", row["harness"], row["agent_session"], row["window"],
-                      row["session"], row["folder"], row["since"], row["id"])
-    RecoveryArchive(args, env).resume(entry.selection(), request=request)
 
 
 def launch_progress(args, env, request):
@@ -1414,7 +1413,6 @@ def serve(args, env):
     terminal_streams = {}
     streams_lock = Lock()
     workspace_lock = Lock()
-    receipts = RequestReceipts(args, env) if args.control else None
     workspace_data = None
     workspace_read_at = float("-inf")
     workspace_epoch = secrets.token_hex(8)
@@ -1461,7 +1459,7 @@ def serve(args, env):
                     previous = workspace_data
                     workspace_data = None
                     try:
-                        result = snapshot(args, env)
+                        result = snapshot(args, env, control_token)
                         result["push"] = push.public if push else None
                         if previous is None or any(previous[key] != value for key, value in result.items()
                                                    if key != "updatedAt"):
@@ -1621,9 +1619,13 @@ def serve(args, env):
                                 heartbeat="workspace" if url.query else None)
                 finally:
                     workspace_streams.release()
-            elif bookmarks_enabled(args) and self.path == "/api/bookmarks":
+            elif bookmarks_enabled(args) and url.path == "/api/bookmarks":
                 try:
-                    names = read_command([str(ROOT / "bin/pitwall"), "bookmark", "list"], env).splitlines()
+                    command = [str(ROOT / "bin/pitwall"), "bookmark", "list"]
+                    if url.query == "revisions=1":
+                        names = dict(line.split("\t") for line in read_command(command + ["--revisions"], env).splitlines())
+                    else:
+                        names = read_command(command, env).splitlines()
                 except SNAPSHOT_ERRORS:
                     self.reply(503, b"Bookmarks unavailable.")
                 else:
@@ -1832,13 +1834,12 @@ def serve(args, env):
             is_favorite = args.control and self.path == "/api/lane/favorite"
             is_takeover = args.control and self.path == "/api/lane/takeover"
             is_restore = args.control and self.path == "/api/lane/restore"
-            is_resume_pty = args.control and getattr(args, "pty", None) and self.path == "/api/lane/resume-local"
             is_bookmark = bookmarks_enabled(args) and self.path == "/api/lane/bookmark"
             is_start = args.control and self.path == "/api/lane/start"
             is_request_status = args.control and self.path == "/api/lane/request-status"
             push_route = push and self.path in ("/api/push/subscription", "/api/push/status",
                                                 "/api/push/test", "/api/push/settings")
-            if not (is_input or is_resize or is_resume_pty or is_release or is_review or is_result_review or is_favorite or is_takeover or is_restore or is_start
+            if not (is_input or is_resize or is_release or is_review or is_result_review or is_favorite or is_takeover or is_restore or is_start
                     or is_bookmark or is_request_status or is_projection or push_route):
                 self.reply(404, b"Not found.")
                 return
@@ -1921,12 +1922,6 @@ def serve(args, env):
                 conversation = payload.get("conversation", "")
                 if conversation != "" and not RECOVERY_KEY.fullmatch(conversation):
                     raise ValueError("Invalid conversation")
-                if is_resume_pty:
-                    if not PTY_TARGET.fullmatch(target) or not conversation or not REQUEST_ID.fullmatch(payload["request"]):
-                        raise ValueError("Invalid local conversation")
-                    self.recorded_request(payload["request"], ("restore", "pty", target, conversation),
-                                          lambda: resume_pty(args, env, target, conversation, payload["request"]))
-                    return
                 if is_resize:
                     stream, cols, rows = payload["stream"], payload["cols"], payload["rows"]
                     if (not STREAM_TOKEN.fullmatch(stream) or type(cols) is not int or type(rows) is not int
@@ -2053,6 +2048,8 @@ def serve(args, env):
             self.reply(204, b"")
 
     with MobileHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        args.port = server.server_port
+        receipts = RequestReceipts(args, env) if args.control else None
         if push:
             Thread(target=push.watch, args=(args, env), daemon=True).start()
         print(f"Pitwall mobile: http://127.0.0.1:{server.server_port}", flush=True)

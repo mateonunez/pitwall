@@ -40,6 +40,8 @@ pitwall: see and steer coding agents from tmux
   pitwall saved             the lanes pitwall can bring back after tmux dies
   pitwall bookmark save NAME [@N | %N]  save a named lane or, with no lane, the whole fleet
   pitwall bookmark list    list manual bookmarks
+  pitwall bookmark rename NAME NEW    rename a manual bookmark
+  pitwall bookmark delete NAME        remove a bookmark without deleting conversations
   pitwall bookmark resume NAME [--dry]  reopen saved conversations
   pitwall archive [--json | --resume <id>]     browse and resume saved lanes across terminal backends
   pitwall restore [--dry | --one <session-id>]  reopen recoverable lanes
@@ -911,7 +913,8 @@ restore_plan() (
   server=$(server_pid)
   running=$(restore_active)
   # The archive selects a session, independent of how many sessions used the same tmux slot.
-  if [ -n "${bookmark:-}" ]; then restore_data list status
+  if [ -n "$bookmark" ]; then bookmark_rows=$(restore_data list status) || return 1; fi
+  if [ -n "$bookmark" ]; then printf '%s\n' "$bookmark_rows"
   elif [ "$mode" = --archive ]; then restore_data list available
   else records; fi |
     PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" -v bookmark="${bookmark:-}" '
@@ -958,7 +961,7 @@ cmd_restore() (
       { echo 'The tmux server changed or is unavailable. Refresh before resuming.' >&2; return 1; }
   }
   same_server || return 1
-  plan=$(restore_plan "$plan_mode" "$wanted")
+  plan=$(restore_plan "$plan_mode" "$wanted") || return 1
   same_server || return 1
   bookmark_warning=''
   if [ -n "$bookmark" ]; then
@@ -1067,6 +1070,10 @@ EOF
 cmd_bookmark() (
   action=${1:-list} name=${2:-} target=${3:-} bookmark_server=${4:-} expected_session=${5:-} expected_binding=${6:-}
   root=$STATE/bookmarks
+  if [ "$action" = list ] && [ "$name" = --revisions ]; then
+    python3 -I "$DIR/lib/pitwall_restore.py" bookmarks "$root"
+    return
+  fi
   if [ "$action" = list ] && [ "$#" -le 1 ]; then
     for path in "$root"/*; do
       name=${path##*/}
@@ -1084,6 +1091,10 @@ cmd_bookmark() (
       { echo 'pitwall: the tmux server changed' >&2; return 1; }
   }
   case $action in
+    rename | delete)
+      case $action:$# in rename:3 | delete:2) ;; *) return 1 ;; esac
+      python3 -I "$DIR/lib/pitwall_restore.py" "$action" "$root" "$name" "$target"
+      ;;
     save)
       [ "$#" -le 6 ] || return 1
       check_server || return 1
@@ -1114,7 +1125,7 @@ cmd_bookmark() (
       fi
       cmd_restore "$target"
       ;;
-    *) echo 'usage: pitwall bookmark save NAME [@N | %N] | list | resume NAME [--dry]' >&2; return 1 ;;
+    *) echo 'usage: pitwall bookmark save NAME [@N | %N] | list | rename NAME NEW | delete NAME | resume NAME [--dry]' >&2; return 1 ;;
   esac
 )
 
@@ -1184,9 +1195,7 @@ cmd_expire_monitor() (
 
 cmd_forget() {
   [ -n "${1:-}" ] || { echo "usage: pitwall forget <session id or its first characters>" >&2; exit 1; }
-  n=$(find "$STATE/lanes" -type f -name "$1*" 2>/dev/null | wc -l | tr -d ' ')
-  find "$STATE/lanes" -type f -name "$1*" -delete 2>/dev/null
-  echo "forgot $n saved lane(s)"
+  python3 -I "$DIR/lib/pitwall_restore.py" forget "$STATE/lanes" "$1"
 }
 
 # --- worktrees ---------------------------------------------------------------------------------------------

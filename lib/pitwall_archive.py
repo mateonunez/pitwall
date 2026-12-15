@@ -65,9 +65,15 @@ class SavedLane:
     def conversation(self):
         return recovery_key(self.agent, self.session)
 
+    @classmethod
+    def local(cls, row, available=True):
+        return cls("pty", row["harness"], row["agent_session"], row["window"], row["session"],
+                   row["folder"], row["since"], row["id"], available=available)
+
     def selection(self, key=""):
-        value = (f"{self.server}\n{self.record}" if self.backend == "tmux"
-                 else f"pty\n{self.record}\n{self.conversation}").encode()
+        value = (f"{self.server}\n{self.record}" if self.backend == "tmux" else json.dumps([
+            "pty", self.record, self.conversation, self.name, self.workspace, self.folder, self.updated_at,
+        ])).encode()
         return hmac.new(key.encode(), value, hashlib.sha256).hexdigest()
 
     def public(self, key="", *, include_folder=False):
@@ -140,8 +146,7 @@ class RecoveryArchive:
             for row in visible_lanes(native):
                 if row["state"] != "gone" or not row["agent_session"] or not native_scope(self.args, row):
                     continue
-                entry = SavedLane("pty", row["harness"], row["agent_session"], row["window"],
-                                  row["session"], row["folder"], row["since"], row["id"], available=available)
+                entry = SavedLane.local(row, available)
                 if entry.conversation not in active:
                     entries.append(entry)
         newest = sorted(entries, key=lambda entry: (entry.available, entry.updated_at, entry.record), reverse=True)
@@ -163,7 +168,7 @@ class RecoveryArchive:
                 if request is None:
                     raise ValueError("Local terminal recovery requires a request receipt")
                 row = self.pty.row(entry.record)
-                if row["state"] != "gone" or row["agent_session"] != entry.session or not native_scope(self.args, row):
+                if row["state"] != "gone" or SavedLane.local(row) != entry or not native_scope(self.args, row):
                     raise ValueError("Saved lane changed or is unavailable")
                 self.pty.start({"name": entry.name, "workspace": entry.workspace}, entry.folder,
                                self.pty.agent(self.env), request, self.env, previous=row)

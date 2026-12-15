@@ -239,9 +239,9 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
     const text = recovery ? '' : prompt.value;
     const backend = runtime.value;
     const firstPrompt = backend === 'pty' && text.trim() ? text : '';
-    const action = recovery ? 'resume-local' : 'start';
+    const action = recovery ? 'restore' : 'start';
     const target = recovery
-      ? { lane: recovery.resume, conversation: recovery.conversation }
+      ? { saved: recovery.resume }
       : { project: project.id, agent, backend, ...(firstPrompt ? { prompt: firstPrompt } : {}) };
     fields.hidden = true;
     offer('Starting…', `Starting the agent in ${project.name}.`, { usable: false, tone: 'busy' });

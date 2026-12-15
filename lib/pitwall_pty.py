@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import stat
+import tempfile
 import subprocess
 from fcntl import flock, LOCK_EX
 from threading import Thread
@@ -21,6 +22,10 @@ PROMPT_LIMIT = 4096
 
 
 def visible_lanes(rows):
+    # A launcher can exit after reserving a request but before its host writes the first status.
+    originals = {(row["id"], row["agent_session"]) for row in rows}
+    rows = [row for row in rows if not row.get("interrupted") or
+            (row.get("previous"), row.get("resume")) not in originals]
     replaced = {(row["previous"], row["resume"]) for row in rows
                 if row.get("previous") and row.get("resume") and row["resume"] == row["agent_session"]}
     return [row for row in rows if row["pane_pid"] or (row["id"], row["agent_session"]) not in replaced]
@@ -112,7 +117,7 @@ class PtyLanes:
                     favorite=status.get("favorite", False), unread=unread, question=None,
                     request=status.get("request"), review=status.get("result") if unread else None,
                     result=status.get("result") if alive else None, result_reviewed_at=status.get("reviewed_at"),
-                    starting=starting)
+                    starting=starting, interrupted=not status and not starting)
 
     def lanes(self, *, strict=False):
         rows = []
@@ -121,6 +126,10 @@ class PtyLanes:
                 continue
             try:
                 rows.append(self.row(f"pty-{path.name}"))
+            except (FileNotFoundError, json.JSONDecodeError):
+                # Older launchers wrote lane.json in place before exec. Never skip a possible live host.
+                if strict and ((path / "status.json").exists() or (path / "tty").exists()):
+                    raise
             except (OSError, ValueError, KeyError):
                 if strict:
                     raise
@@ -138,7 +147,7 @@ class PtyLanes:
         directory = self.path(target)
         with os.fdopen(os.open(self.directory / "launch.lock", os.O_CREAT | os.O_RDWR, 0o600), "r+b") as owner:
             flock(owner, LOCK_EX)
-            if (directory / "lane.json").exists():
+            if directory.exists():
                 # Never run the executable twice for one receipt, even after the receipt cache rotates.
                 raise ValueError("Local terminal start was already requested")
             lanes = self.lanes(strict=True)
@@ -146,20 +155,27 @@ class PtyLanes:
             if len(active) >= MAX_ACTIVE:
                 raise ValueError("Too many active local terminals")
             resume = previous["agent_session"] if previous else ""
-            if previous and (not resume or any(resume in (lane["agent_session"], lane.get("resume")) for lane in active)):
+            if previous and (not resume or previous not in visible_lanes(lanes)
+                             or any(resume in (lane["agent_session"], lane.get("resume")) for lane in active)):
                 raise ValueError("This conversation is unavailable or already open")
             record = {"created": int(time.time()), "window": details["name"], "session": details["workspace"],
                       "origin": None, "folder": folder, "resume": resume, "previous": previous["id"] if previous else None}
-            directory.mkdir(mode=0o700)
-            with (directory / "lane.json").open("x", encoding="utf-8") as file:
-                json.dump(record, file)
-            proc = subprocess.Popen(
-                [str(self.host), "serve", str(directory / "tty"), str(directory / "status.json"),
-                 executable, folder, resume],
-                env=env, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            with tempfile.TemporaryDirectory(dir=self.directory) as staging:
+                pending = Path(staging)
+                (pending / "lane.json").write_text(json.dumps(record), encoding="utf-8")
+                pending.rename(directory)
+                try:
+                    proc = subprocess.Popen(
+                        [str(self.host), "serve", str(directory / "tty"), str(directory / "status.json"),
+                         executable, folder, resume],
+                        env=env, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except OSError:
+                    # Only a failed exec is safe to roll back. After dispatch keep the receipt.
+                    directory.rename(pending)
+                    raise
             Thread(target=proc.wait, daemon=True).start()
             if proc.stdin is not None:
                 # The host receives one complete value before starting Codex. Keep it out of the registry.

@@ -120,6 +120,7 @@ if [ "${{1:-}}" = resume ]; then
 else
   session=$(python3 -c 'from uuid import uuid4; print(uuid4())')
 fi
+[ "${{1:-}}" != -- ] || echo launched >> {shlex.quote(str(temp / "prompt-launches"))}
 [ "${{1:-}}" != -- ] || printf 'First prompt <%s>\\n' "$2"
 if [ "${{1:-}}" = resume ]; then
   printf 'Restored exact session\\n'
@@ -271,8 +272,11 @@ def test_reconnect(env, state, projects, tmux):
     assert all(not line.startswith("web-") for log in features.glob("*.log") for line in log.read_text().splitlines())
     metrics_env = dict(env, PITWALL_FEATURE_USAGE="on", PITWALL_FEATURE_COUNT="7")
     with serve(metrics_env, state, projects[:2], port=port, feature_usage=True) as workspace:
+        workspace.post("lane/start", start)
+        assert len(list(state.glob("*/lane.json"))) == 1
         reopened = lane_in(workspace, "gallery")
         assert reopened["terminal"] == gallery["terminal"]
+        assert (state.parent / "prompt-launches").read_text().splitlines() == ["launched"]
         assert reopened["conversation"] == gallery["conversation"] and reopened["request"] == waiting["request"]
         assert "Waiting in gallery" in workspace.preview(reopened)["output"]
         assert "stale" not in workspace.preview(reopened)["output"]
@@ -294,7 +298,7 @@ def test_reconnect(env, state, projects, tmux):
             host_pid_file.unlink()
             response.read()
         ended = until(lambda: lane_in(workspace, "gallery"), lambda lane: lane.get("state") == "gone")
-        assert ended.get("terminal") is None and ended["resume"] == gallery["terminal"]
+        assert ended.get("terminal") is None and ended["resume"]
         assert lane_in(workspace, "design")["terminal"] == design["terminal"]
         workspace.post("terminal/input", old_input, 409)
         saved = workspace.get("/api/recovery")
@@ -304,11 +308,23 @@ def test_reconnect(env, state, projects, tmux):
         archive = [str(ROOT / "bin/pitwall"), "archive", "--pty-state", str(state), "--pty-host", str(state.parent / "host")]
         cli = json.loads(subprocess.check_output(archive + ["--json"], env=env))
         assert cli[0]["receiptKey"] == saved[0]["receiptKey"] and cli[0]["folder"] == str(projects[0])
+        host = state.parent / "host"
+        host.chmod(0o600)
+        assert not workspace.get("/api/recovery")[0]["available"]
+        workspace.post("lane/restore", dict(saved=saved[0]["id"], request=str(uuid4())), 409)
+        host.chmod(0o700)
+        metadata = host_pid_file.parent / "lane.json"
+        original = metadata.read_bytes()
+        metadata.write_text(json.dumps(dict(json.loads(original), folder=str(projects[1]))))
+        assert workspace.get("/api/recovery")[0]["id"] != saved[0]["id"], "selection followed a moved record"
+        workspace.post("lane/restore", dict(saved=saved[0]["id"], request=str(uuid4())), 409)
+        metadata.write_bytes(original)
         with serve(env, state, projects[1:2]) as out_of_scope:
             assert out_of_scope.get("/api/recovery") == []
             out_of_scope.post("lane/restore", dict(saved=saved[0]["id"], request=str(uuid4())), 409)
+        assert ended["resume"] == saved[0]["id"]
         resume = str(uuid4())
-        recovery = dict(saved=saved[0]["id"], request=resume)
+        recovery = dict(saved=ended["resume"], request=resume)
         workspace.post("lane/restore", recovery)
         workspace.post("lane/restore", recovery)
         progress = "/api/launch/progress?request=" + resume
@@ -322,14 +338,14 @@ def test_reconnect(env, state, projects, tmux):
         restored = until(lambda: workspace.preview(starts)["output"], lambda text: "Restored exact session" in text)
         assert "First prompt" not in restored and "input from the crashed terminal" not in restored
         workspace.post("terminal/input", dict(old_input, lane=starts["terminal"]), 409)
-        workspace.post("lane/resume-local", dict(identity, request=str(uuid4())), 409)
+        workspace.post("lane/resume-local", dict(identity, request=str(uuid4())), 404)
         workspace.post("lane/restore", dict(recovery, request=str(uuid4())), 409)
         assert workspace.get("/api/recovery") == []
         counts = subprocess.check_output([str(ROOT / "bin/pitwall"), "features"], env=env, text=True)
         web_counts = {fields[0]: int(fields[-1]) for line in counts.splitlines()
                       if (fields := line.split()) and fields[0].startswith("web-")}
         assert web_counts == {
-            "web-restore-requested": 1, "web-restore-rejected": 2, "web-restore-unconfirmed": 0,
+            "web-restore-requested": 1, "web-restore-rejected": 3, "web-restore-unconfirmed": 0,
             "web-start-requested": 0, "web-start-rejected": 0, "web-start-unconfirmed": 0,
         }
         with workspace.stream(starts) as response:
@@ -363,7 +379,14 @@ def test_reconnect(env, state, projects, tmux):
         saved_folder = next(row["folder"] for row in final if row["backend"] == "tmux")
         assert saved_folder == str(projects[1]), (saved_folder, str(projects[1]))
         selected = next(row["id"] for row in final if row["backend"] == "pty")
-        subprocess.run(archive + ["--resume", selected], env=env, check=True, capture_output=True)
+        # Race two independent processes after losing tmux. Only one host may start.
+        before = set(state.glob("*/lane.json"))
+        attempts = [subprocess.Popen(archive + ["--resume", selected], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+        for attempt in attempts:
+            attempt.communicate(timeout=10)
+        assert sorted(attempt.returncode for attempt in attempts) == [0, 1]
+        assert len(set(state.glob("*/lane.json")) - before) == 1
         recovered = until(lambda: lane_in(workspace, "gallery"), lambda lane: lane.get("state") == "idle")
         assert recovered["conversation"] == gallery["conversation"] and recovered["terminal"] != starts["terminal"]
         pending = workspace.get("/api/recovery")
@@ -381,6 +404,7 @@ def test_reconnect(env, state, projects, tmux):
         assert lane_in(workspace, "gallery")["review"] == completion
         workspace.post("lane/complete-review", dict(target, result=completion))
         assert not lane_in(workspace, "gallery")["unread"]
+        assert (state.parent / "prompt-launches").read_text().splitlines() == ["launched"]
 
 
 with tempfile.TemporaryDirectory(prefix="pw-pty-", dir="/tmp") as directory:

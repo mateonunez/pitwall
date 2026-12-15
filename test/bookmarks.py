@@ -64,6 +64,37 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         assert sorted(file.name for file in (store / "all").iterdir()) == ["first", "second"]
         assert "nothing to restore" in pitwall("bookmark", "resume", "all", "--dry").stdout
 
+        lanes = store.parent / "lanes"
+        lanes.mkdir(exist_ok=True)
+        for sid in ("legacy", "legacy-2", "legacy-3"):
+            fields = (store / "one/first").read_text().split("\t")[:9]
+            fields[1] = sid
+            (lanes / sid).write_text("\t".join(fields) + "\n")
+        for ambiguous in ("lega", "*", "../bookmarks/all/first"):
+            assert pitwall("forget", ambiguous, check=False).returncode, ambiguous
+        pitwall("forget", "legacy")
+        pitwall("forget", "legacy-2")
+        assert (lanes / "legacy-3").exists() and not (lanes / "legacy").exists()
+        pitwall("forget", "leg")
+        assert not (lanes / "legacy-3").exists()
+        original = (store / "one/first").read_bytes()
+        assert pitwall("bookmark", "rename", "one", "all", check=False).returncode
+        assert pitwall("bookmark", "rename", "one", "../other", check=False).returncode
+        pitwall("bookmark", "rename", "one", "later")
+        assert (store / "later/first").read_bytes() == original
+        (store / "alias").symlink_to(store / "later")
+        assert pitwall("bookmark", "delete", "alias", check=False).returncode
+        (store / "alias").unlink()
+        extra = store / "later/notes.txt"
+        extra.write_text("unrelated")
+        assert pitwall("bookmark", "delete", "later", check=False).returncode
+        assert extra.read_text() == "unrelated"
+        extra.unlink()
+        pitwall("bookmark", "delete", "later")
+        assert pitwall("bookmark", "list").stdout.split() == ["all"]
+        assert (store / "all/first").exists()
+        pitwall("bookmark", "save", "one", panes[0], server)
+
         dashboard = shlex.quote(str(cli.with_name("pitwall-dash")))
         tmux("new-session", "-d", "-s", "dashboard", "-x", "108", "-y", "34",
              f"export TERM=xterm-256color PITWALL_FROM={panes[0]}; exec {dashboard}")
@@ -85,6 +116,22 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         tmux("send-keys", "-t", "dashboard", "Enter")
         screen_contains("Bookmarked as from-dashboard.")
         assert sorted(file.name for file in (store / "from-dashboard").iterdir()) == ["first"]
+        screen_contains("◇ from-dashboard")
+        tmux("send-keys", "-t", "dashboard", "-l", "from-dashboard")
+        tmux("send-keys", "-t", "dashboard", "C-r")
+        screen_contains("rename from-dashboard to")
+        tmux("send-keys", "-t", "dashboard", "-l", "temporary")
+        tmux("send-keys", "-t", "dashboard", "Enter")
+        screen_contains("◇ temporary")
+        tmux("send-keys", "-t", "dashboard", "-l", "temporary")
+        tmux("send-keys", "-t", "dashboard", "C-x")
+        screen_contains("yes, delete bookmark temporary")
+        tmux("send-keys", "-t", "dashboard", "Escape")
+        screen_contains("review resume")
+        assert (store / "temporary/first").is_file()
+        tmux("send-keys", "-t", "dashboard", "C-x", "y")
+        screen_contains("Deleted bookmark temporary.")
+        assert not (store / "temporary").exists()
         missing_folder = root / "later-removed"
         missing_folder.mkdir()
         missing = tmux("new-window", "-dP", "-t", "project:", "-c", str(missing_folder),
@@ -142,6 +189,20 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         assert tmux("display-message", "-p", "-t", panes[0], "#{@pitwall_state}") == "gone"
         assert (store / "all/first").read_bytes() == before
         assert "keep" in tmux("list-windows", "-t", "project", "-F", "#{window_name}").splitlines()
+
+        # Race an old nine-field snapshot from two clients on the same server.
+        legacy = store / "legacy"
+        legacy.mkdir()
+        fields = before.decode().split("\t")[:9]
+        fields[1] = "race"
+        (legacy / "race").write_text("\t".join(fields) + "\n")
+        racers = [subprocess.Popen([str(cli), "bookmark", "resume", "legacy"], env=env,
+                                   stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        results = [proc.communicate(timeout=10)[0] for proc in racers]
+        assert all(proc.returncode == 0 for proc in racers), results
+        assert sum("1 of 1" in result for result in results) == 1, results
+        assert len(tmux("list-panes", "-a", "-f", "#{==:#{@pitwall_session},race}",
+                        "-F", "#{pane_id}").splitlines()) == 1
 
         tmux("new-session", "-d", "-s", "review", "sleep 120")
         fallback = tmux("new-session", "-dP", "-s", "pitwall-review-2", "-F", "#{session_id}", "sleep 120")

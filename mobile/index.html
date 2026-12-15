@@ -229,6 +229,15 @@
           <div class="search"><input id="bookmark-name" autocomplete="off" required maxlength="64"></div>
           <footer class="dialog-actions"><button id="bookmark-save" class="control control-solid" type="submit">Bookmark all lanes</button></footer>
         </form>
+        <form id="bookmark-edit" class="agent-create" hidden>
+          <label for="bookmark-new-name">Bookmark name</label>
+          <div class="search"><input id="bookmark-new-name" autocomplete="off" required maxlength="64"></div>
+          <footer class="dialog-actions">
+            <button type="button" class="control control-quiet" id="bookmark-delete">Delete…</button>
+            <button type="button" class="control" id="bookmark-back">Cancel</button>
+            <button type="submit" class="control control-solid" id="bookmark-rename">Rename</button>
+          </footer>
+        </form>
         <form id="bookmark-confirm" class="dialog-actions" hidden>
           <button id="bookmark-cancel" class="control" type="button">Cancel</button>
           <button id="bookmark-resume" class="control control-solid" type="submit">Resume bookmark</button>

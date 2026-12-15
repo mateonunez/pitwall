@@ -1,6 +1,8 @@
 """Validate and maintain the local lane records shared by restore and the hooks."""
 
+import hashlib
 import os
+from fcntl import flock, LOCK_EX
 import re
 import sqlite3
 import sys
@@ -158,10 +160,78 @@ def checkpoint(directory, active, days, now, autosave):
     print(saved, pruned)
 
 
+def forget(directory, prefix):
+    if not ID.fullmatch(prefix):
+        raise ValueError("invalid session ID")
+    matches = [path for path, _, _ in records(directory) if path.name.startswith(prefix)]
+    exact = directory / prefix
+    if exact in matches:
+        matches = [exact]
+    if len(matches) != 1:
+        raise ValueError("use a session ID or a unique prefix from pitwall saved")
+    matches[0].unlink()
+    print("forgot 1 saved lane(s)")
+
+
+BOOKMARK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def bookmark_revision(path):
+    stamp = hashlib.sha256(path.name.encode())
+    for item in [path, *sorted(path.iterdir())]:
+        info = item.lstat()
+        stamp.update(repr((item.name, info.st_dev, info.st_ino, info.st_ctime_ns)).encode())
+    return stamp.hexdigest()
+
+
+def check_bookmark(source):
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("bookmark not found")
+    expected = os.environ.get("PITWALL_BOOKMARK_REVISION")
+    if expected is not None and bookmark_revision(source) != expected:
+        raise ValueError("bookmark changed, refresh before continuing")
+
+
+def change_bookmark(root, name, target):
+    if not BOOKMARK.fullmatch(name):
+        raise ValueError("invalid bookmark name")
+    source = root / name
+    check_bookmark(source)
+    if target is not None:
+        if not BOOKMARK.fullmatch(target):
+            raise ValueError("invalid bookmark name")
+        destination = root / target
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("that bookmark already exists")
+        source.rename(destination)
+        print(f"Renamed {name} to {target}.")
+    else:
+        if set(source.iterdir()) != {path for path, _, _ in records(source)}:
+            raise ValueError("unexpected files in bookmark")
+        with tempfile.TemporaryDirectory(prefix=".delete-", dir=root) as staging:
+            source.rename(Path(staging) / "snapshot")
+        print(f"Deleted bookmark {name}.")
+
+
 def main():
-    if sys.argv[1] == "bookmark":
+    if sys.argv[1] == "bookmarks":
+        root = Path(sys.argv[2])
+        if root.is_dir():
+            for path in sorted(root.iterdir()):
+                if BOOKMARK.fullmatch(path.name) and path.is_dir() and not path.is_symlink():
+                    print(f"{path.name}\t{bookmark_revision(path)}")
+        return
+    if sys.argv[1] in ("bookmark", "rename", "delete", "forget"):
         try:
-            save_bookmark(Path(sys.argv[2]), sys.argv[3])
+            action, root, name = sys.argv[1:4]
+            if action == "bookmark":
+                save_bookmark(Path(root), name)
+            elif action == "forget":
+                forget(Path(root), name)
+            else:
+                with (Path(root) / ".lock").open("a") as owner:
+                    flock(owner, LOCK_EX)
+                    change_bookmark(Path(root), name, sys.argv[4] if action == "rename" else None)
         except (OSError, ValueError) as error:
             sys.exit(f"pitwall: {error}")
         return
@@ -174,6 +244,11 @@ def main():
         checkpoint(directory, active, days, now, mode != "off")
         return
     ordered = sorted(records(directory), key=lambda entry: (int(entry[1][8]), entry[2].st_mtime_ns), reverse=True)
+    if "PITWALL_BOOKMARK_REVISION" in os.environ and directory.parent.name == "bookmarks":
+        try:
+            check_bookmark(directory)
+        except (OSError, ValueError) as error:
+            sys.exit(f"pitwall: {error}")
     for _, row, _ in ordered:
         if expired(row, active, days, now):
             continue
