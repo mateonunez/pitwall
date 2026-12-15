@@ -30,6 +30,7 @@ import Testing
     #expect(try String(contentsOf: path, encoding: .utf8) == "released")
 }
 
+@MainActor
 @Test func resumesOnlyTheSavedRecordThatIslandListed() throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
@@ -41,12 +42,17 @@ import Testing
         case "$2" in
           --list)
             [ "$3" = --server ] && [ "$4" = 95:123 ] || exit 1
-            if [ -n "$ARCHIVE" ]; then [ "$5" = --all ] || exit 1; else [ "$#" -eq 4 ] || exit 1; fi
+            [ "$#" -eq 4 ] || exit 1
             printf '%s\\n' "$RECORD" ;;
           --one)
             [ "$3" = saved-1 ] && [ "$4" = --server ] && [ "$5" = 95:123 ] &&
                 [ "$6" = --record ] && [ "$7" = "$RECORD" ] || exit 1
-            if [ -n "$ARCHIVE" ]; then [ "$8" = --closed ]; else [ "$#" -eq 7 ]; fi ;;
+            [ "$#" -eq 7 ] ;;
+          --json)
+            [ "$1" = archive ] && [ "$#" -eq 2 ] || exit 1
+            printf '%s\\n' "$ARCHIVE" ;;
+          --resume)
+            [ "$1" = archive ] && [ "$3" = archive-1 ] && [ "$#" -eq 3 ] ;;
           *) exit 1 ;;
         esac
         """
@@ -55,8 +61,20 @@ import Testing
     let environment = ["RECORD": record]
     let lane = try #require(PitwallSnapshot.savedLanes(on: "95:123", pitwall: cli.path, environment: environment).first)
     try PitwallSnapshot.resume(lane, pitwall: cli.path, environment: environment)
-    let archiveEnvironment = ["RECORD": record, "ARCHIVE": "1"]
-    let older = try #require(PitwallSnapshot.savedLanes(on: "95:123", archive: true, pitwall: cli.path,
-                                                        environment: archiveEnvironment).first)
+    let archive = """
+        [{"id":"archive-1","receiptKey":"receipt-1","agent":"codex","name":"gallery","workspace":"studio",
+          "folder":"/tmp/A project","backend":"pty","updatedAt":12,"available":true}]
+        """
+    let archiveEnvironment = ["ARCHIVE": archive]
+    let older = try #require(PitwallSnapshot.savedLanes(on: nil, archive: true, pitwall: cli.path,
+                                                       environment: archiveEnvironment).first)
+    #expect(older.backend == "pty")
+    #expect(older.folder == "/tmp/A project")
+    #expect(WorkspaceItem.saved(older).id == "saved:archive-1")
+    let model = IslandModel()
+    model.restoreCandidate = lane
+    #expect(!model.canResumeSelection)
+    model.restoreCandidate = older
+    #expect(model.canResumeSelection)
     try PitwallSnapshot.resume(older, pitwall: cli.path, environment: archiveEnvironment)
 }

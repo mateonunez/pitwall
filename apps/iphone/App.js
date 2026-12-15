@@ -3,7 +3,7 @@ import { AppState, Keyboard, Pressable, SectionList, StyleSheet, Text, TextInput
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import {
-  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
+  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
 } from '../../mobile/design.mjs';
 import { watchWorkspace } from './workspace.mjs';
 
@@ -120,7 +120,8 @@ function Dashboard() {
     title: label,
     data: lanesInGroup(matches, key, filter),
   })).filter((section) => section.data.length);
-  const statusColor = online === null ? theme.muted : online ? theme.success : theme.brandText;
+  const notice = sourceNotice(snapshot?.sources);
+  const statusColor = online === null ? theme.muted : online && !notice ? theme.success : theme.brandText;
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
@@ -178,7 +179,7 @@ function Dashboard() {
                   : online === null
                     ? 'Connecting'
                     : online
-                      ? 'Live'
+                      ? notice || 'Live'
                       : 'Mac unavailable'}
               </Text>
             </View>

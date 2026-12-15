@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, themes,
+  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
 } from '../mobile/design.mjs';
 
 function luminance(color) {
@@ -80,4 +80,12 @@ test('an unread result with a monitor stays active and appears under the Unread 
   assert.deepEqual(lanesInGroup(unread, 'active', 'review'), []);
   assert.deepEqual(findLanes([monitored, failed, acknowledged], '', 'attention'), [failed]);
   assert.deepEqual(lanesInGroup([monitored, failed, acknowledged], 'active'), [monitored, acknowledged]);
+});
+
+test('web and iPhone report partial terminal access and accept older snapshots', () => {
+  assert.equal(sourceNotice(), '');
+  assert.equal(sourceNotice({ tmux: 'available' }), '');
+  assert.equal(sourceNotice({ tmux: 'available', 'local-pty': 'available' }), '');
+  assert.equal(sourceNotice({ tmux: 'available', 'local-pty': 'unavailable' }), 'Local PTY unavailable');
+  assert.equal(sourceNotice({ tmux: 'unavailable', 'local-pty': 'available' }), 'tmux unavailable');
 });

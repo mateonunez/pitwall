@@ -1,6 +1,6 @@
 import { laneAction } from './controls.js';
 import { element, laneKey, laneLabel, laneRow, laneStateLabel, timeLabel, usageCards } from './components.js';
-import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup } from './design.mjs';
+import { emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, laneGroups, lanesInGroup, sourceNotice } from './design.mjs';
 import {
   controlledRequest,
   controlling,
@@ -110,15 +110,16 @@ function previewConversationMatches(lane, conversation) {
 
 const launchAgent = projectLaunch(receipts, {
   embedded: embeddedLaunch,
-  async openTerminal({ terminal: target, conversation }, commit) {
+  async openTerminal({ terminal: target, conversation, state }, commit, { preview }) {
     if (embeddedLaunch) {
       if (commit()) window.ReactNativeWebView.postMessage(`open-launch-terminal:${target}:${conversation ?? ''}`);
       return;
     }
     await refresh();
-    const lane = latest?.lanes.find((item) => item.terminal === target && previewConversationMatches(item, conversation));
+    const lane = latest?.lanes.find((item) => item.terminal === target
+      && (state === 'setup' || previewConversationMatches(item, conversation)));
     if (!lane) throw new Error('Agent no longer available');
-    if (commit()) openTerminal(lane, { preview: true });
+    if (commit()) openTerminal(lane, { preview });
   },
 });
 const review = reviewQueue({
@@ -423,7 +424,9 @@ function display(snapshot, fresh = false) {
   showTerminalActivity();
   configureNotifications(snapshot.push);
   replaceText(byId('workspace'), snapshot.workspace);
-  replaceText(byId('lane-total'), snapshot.lanes.length + (snapshot.lanes.length === 1 ? ' lane' : ' lanes'));
+  const total = snapshot.lanes.length + (snapshot.lanes.length === 1 ? ' lane' : ' lanes');
+  const notice = sourceNotice(snapshot.sources);
+  replaceText(byId('lane-total'), notice ? total + ' · ' + notice : total);
   byId('lane-total').hidden = false;
   byId('dashboard').hidden = false;
   if (lanesChanged) {
@@ -880,7 +883,8 @@ function recoveryRow(target, lane, pending, isCurrent) {
   const notice = byId('recovery-status');
   const row = element('li', '', 'lane saved-lane');
   const copy = element('div', '', 'lane-copy');
-  const context = lane ? laneContext(lane) : pending.dispatched ? 'Resume requested' : 'Pending resume';
+  const context = lane ? [laneContext(lane), lane.available === false ? 'Unavailable' : ''].filter(Boolean).join(' · ')
+    : pending.dispatched ? 'Resume requested' : 'Pending resume';
   const metadata = element('span', context, 'lane-meta');
   row.dataset.find = `${name} ${context}`.toLowerCase();
   copy.append(element('strong', name), metadata);
@@ -893,6 +897,7 @@ function recoveryRow(target, lane, pending, isCurrent) {
   const resume = element('button', pending?.dispatched ? 'Check lane' : pending ? 'Check status' : 'Resume', 'control');
   const dismiss = element('button', 'Clear check', 'control');
   resume.type = dismiss.type = 'button';
+  resume.disabled = lane?.available === false && !pending;
   resume.setAttribute('aria-label', pending?.dispatched ? `Check lane for ${name}`
     : pending ? `Check resume status for ${name}` : `Resume ${name}`);
   dismiss.setAttribute('aria-label', `Clear resume status check for ${name}`);
@@ -925,8 +930,10 @@ function recoveryRow(target, lane, pending, isCurrent) {
     const entry = receipts.get(target);
     if (entry?.dispatched) {
       try {
-        const key = target.slice('restore:'.length);
-        const response = await fetch(`/api/recovery/progress?key=${key}`, { signal: AbortSignal.timeout(6000) });
+        const progressURL = target.startsWith('restore:pty:')
+          ? `/api/launch/progress?request=${entry.request}`
+          : `/api/recovery/progress?key=${target.slice('restore:'.length)}`;
+        const response = await fetch(progressURL, { signal: AbortSignal.timeout(6000) });
         if (!response.ok) throw new Error('Lane status unavailable');
         const progress = await response.json();
         if (!clickIsCurrent()) return;
@@ -1019,7 +1026,7 @@ async function openRecovery() {
   if (!isCurrent()) return;
   const pending = new Map(receipts.restores());
   for (const lane of saved) {
-    const target = `restore:${lane.receiptKey}`;
+    const target = `restore:${lane.backend === 'pty' ? 'pty:' : ''}${lane.receiptKey}`;
     recoveryRows.append(recoveryRow(target, lane, pending.get(target), isCurrent));
     pending.delete(target);
   }

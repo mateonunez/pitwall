@@ -34,5 +34,6 @@ The words pitwall uses, and only those.
 - **Ledger**: one line per lane state change, a file a day under `~/.local/state/pitwall/ledger/`; it tells how long each lane worked and waited on you.
 - **Seat**: the OpenTimeline system identity the OpenTimeline plugin reports signals with. It has `read` and `signal` only.
 - **Record**: one file per agent session in `~/.local/state/pitwall/lanes/`: its agent, session id, directory, and where it lived (session, window, pane, tmux server). Written by the hook, read by restore.
+- **Archive**: inactive conversations available from saved tmux records and ended local PTY lanes. One entry per agent and conversation. Resuming uses the selected record’s terminal backend and checks that the conversation is still inactive.
 - **Restorable**: a record whose tmux server is gone. On a live server, a lane without its agent was closed on purpose and stays closed.
 - **Hook**: the one `sh` script every harness (Claude Code, Codex, Hermes) calls on every event. It sets state; it never talks to the network.

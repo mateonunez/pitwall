@@ -17,7 +17,6 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-SESSION = "12345678-9abc-4def-8abc-123456789abc"
 HOST = Path(sys.argv[1]).resolve()
 
 
@@ -75,9 +74,11 @@ class Workspace:
 
 
 @contextmanager
-def serve(env, state, scopes, port=0):
+def serve(env, state, scopes, port=0, feature_usage=False):
     command = [str(ROOT / "bin/pitwall"), "mobile", "--control", "--pty-host", str(state.parent / "host"),
                "--pty-state", str(state), "--port", str(port)]
+    if feature_usage:
+        command.append("--feature-usage")
     for scope in scopes:
         command.extend(("--exact-root", str(scope)))
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
@@ -112,12 +113,22 @@ def prepare(directory):
     wrapper = temp / "codex"
     wrapper.write_text(f"""#!/bin/sh
 set -eu
-event() {{ printf '{{"session_id":"%s","turn_id":"%s"}}' "$session" "${{turn:-}}" | {shlex.quote(str(ROOT / 'bin/pitwall-hook'))} "$1" codex; }}
-session={SESSION}
-[ "${{1:-}}" = --no-daemon ]
-shift
+event() {{ printf '{{"session_id":"%s","turn_id":"%s","cwd":"%s"}}' "$session" "${{turn:-}}" "$PWD" | {shlex.quote(str(ROOT / 'bin/pitwall-hook'))} "$1" codex; }}
+if [ "${{1:-}}" = --no-daemon ]; then shift; fi
+if [ "${{1:-}}" = resume ]; then
+  session=$2
+else
+  session=$(python3 -c 'from uuid import uuid4; print(uuid4())')
+fi
 [ "${{1:-}}" != -- ] || printf 'First prompt <%s>\\n' "$2"
-[ "${{1:-}}" != resume ] || {{ [ "$2" = "$session" ]; printf 'Restored exact session\\n'; }}
+if [ "${{1:-}}" = resume ]; then
+  printf 'Restored exact session\\n'
+  while [ ! -e {shlex.quote(str(temp / "confirm-resume"))} ]; do sleep 0.05; done
+fi
+# The fixture is a shell script, so process discovery cannot recognize it as Codex.
+if [ -z "${{PITWALL_PTY_SOCKET:-}}" ] && [ -n "${{TMUX_PANE:-}}" ]; then
+  tmux set -p -t "$TMUX_PANE" @pitwall_session "$session"
+fi
 event SessionStart
 printf 'Codex fixture ready\\n'
 while IFS= read -r line; do
@@ -150,9 +161,73 @@ exec {shlex.quote(str(HOST))} "$@"
     return env, temp / "lanes", projects, tmux
 
 
+def check_request_change(workspace, lane, env, session):
+    """Keep the original HTTP stream open while an approval replaces another."""
+    def emit(event, turn=""):
+        subprocess.run([ROOT / "bin/pitwall-hook", event, "codex"], env=env, check=True,
+                       input=json.dumps(dict(session_id=session, turn_id=turn)), text=True)
+        return next(row for row in workspace.lanes() if row.get("terminal") == lane["terminal"])
+
+    assert emit("PreToolUse")["state"] == "working"
+    first = emit("PermissionRequest", "018cffff-ffff-7000-8000-000000000000")
+    assert first["state"] == "asking" and first["request"]
+    assert emit("SessionStart")["request"] == first["request"]
+    with workspace.stream(first) as response:
+        stream = read_event(response)["stream"]
+        second = emit("PermissionRequest", "018d0000-0000-7000-8000-000000000000")
+        assert second["state"] == "asking" and second["request"] != first["request"]
+        workspace.post("terminal/input", dict(lane=first["terminal"], stream=stream,
+                                              sequence=1, input="stale-answer\r"), 409)
+    assert "stale-answer" not in workspace.preview(second)["output"]
+
+
+def replay_turns(workspace, lane, env, session, pty_state=None):
+    """Compare identities by order of appearance, independent of host clocks and PIDs."""
+    check_request_change(workspace, lane, env, session)
+    questions, results, trace = {}, {}, []
+    for line in (ROOT / "test/fixtures/codex-turns.txt").read_text().splitlines():
+        event, turn, expected = line.split()
+        subprocess.run([ROOT / "bin/pitwall-hook", event, "codex"], env=env, check=True,
+                       input=json.dumps(dict(session_id=session, turn_id=turn)), text=True)
+        view = next(row for row in workspace.lanes() if row.get("terminal") == lane["terminal"])
+        assert view["conversation"] == lane["conversation"]
+        assert (view["state"], view["unread"]) == (expected, expected == "done"), line
+        assert bool(view.get("request")) == (expected == "asking"), line
+        if pty_state:
+            inventory = json.loads(subprocess.check_output(
+                [ROOT / "bin/pitwall", "sessions", "--json", "--pty-state", pty_state], env=env))
+            local = [row for row in inventory["sessions"] if row["source"] == "local-pty"]
+            assert len(local) == 1 and local[0]["id"] == lane["terminal"]
+            assert (local[0]["state"], local[0]["unread"]) == (view["state"], view["unread"])
+        request = view.get("request")
+        result = view.get("result")
+        if result:
+            assert result["reviewedAt"] is None
+            if view["unread"]:
+                assert result["id"] == view["review"]
+        trace.append((view["state"], view["unread"],
+                      questions.setdefault(request, len(questions)) if request else None,
+                      results.setdefault(result["id"], len(results)) if result else None))
+    assert len(questions) == 2 and len(results) == 2
+    return trace, view["result"]["id"]
+
+
 def test_reconnect(env, state, projects, tmux):
     with serve(env, state, projects[:2]) as workspace:
         port = workspace.port
+        # A failed source must leave the other terminals visible. A healthy
+        # empty source must be distinguishable from a failed read.
+        missing = state.with_name("unavailable")
+        state.rename(missing)
+        try:
+            degraded = workspace.get("/api/snapshot")
+            assert [row["name"] for row in degraded["lanes"]] == ["design"]
+            assert degraded["sources"] == {"tmux": "available", "local-pty": "unavailable"}
+        finally:
+            missing.rename(state)
+        healthy = workspace.get("/api/snapshot")
+        assert healthy["sources"] == {"tmux": "available", "local-pty": "available"}
+        assert healthy["revision"] > degraded["revision"]
         discovery = workspace.get("/api/launch")
         assert discovery["localAgents"] == [{"id": "codex", "label": "Codex"}]
         project = next(project["id"] for project in discovery["projects"] if project["name"] == "gallery")
@@ -192,7 +267,10 @@ def test_reconnect(env, state, projects, tmux):
             assert not out_of_scope.lanes()
             query = urlencode(dict(lane=gallery["terminal"], conversation=gallery["conversation"]))
             out_of_scope.get("/api/terminal/preview?" + query, 404)
-    with serve(env, state, projects[:2], port=port) as workspace:
+    features = Path(env["XDG_STATE_HOME"]) / "pitwall/features"
+    assert all(not line.startswith("web-") for log in features.glob("*.log") for line in log.read_text().splitlines())
+    metrics_env = dict(env, PITWALL_FEATURE_USAGE="on", PITWALL_FEATURE_COUNT="7")
+    with serve(metrics_env, state, projects[:2], port=port, feature_usage=True) as workspace:
         reopened = lane_in(workspace, "gallery")
         assert reopened["terminal"] == gallery["terminal"]
         assert reopened["conversation"] == gallery["conversation"] and reopened["request"] == waiting["request"]
@@ -219,22 +297,90 @@ def test_reconnect(env, state, projects, tmux):
         assert ended.get("terminal") is None and ended["resume"] == gallery["terminal"]
         assert lane_in(workspace, "design")["terminal"] == design["terminal"]
         workspace.post("terminal/input", old_input, 409)
+        saved = workspace.get("/api/recovery")
+        assert [(lane["name"], lane["backend"], lane["receiptKey"]) for lane in saved] == [
+            ("gallery", "pty", gallery["conversation"]),
+        ]
+        archive = [str(ROOT / "bin/pitwall"), "archive", "--pty-state", str(state), "--pty-host", str(state.parent / "host")]
+        cli = json.loads(subprocess.check_output(archive + ["--json"], env=env))
+        assert cli[0]["receiptKey"] == saved[0]["receiptKey"] and cli[0]["folder"] == str(projects[0])
+        with serve(env, state, projects[1:2]) as out_of_scope:
+            assert out_of_scope.get("/api/recovery") == []
+            out_of_scope.post("lane/restore", dict(saved=saved[0]["id"], request=str(uuid4())), 409)
         resume = str(uuid4())
-        workspace.post("lane/resume-local", dict(identity, request=resume))
-        workspace.post("lane/resume-local", dict(identity, request=resume))
-        starts = until(lambda: workspace.get("/api/launch/progress?request=" + resume), lambda value: value["state"] == "ready")
+        recovery = dict(saved=saved[0]["id"], request=resume)
+        workspace.post("lane/restore", recovery)
+        workspace.post("lane/restore", recovery)
+        progress = "/api/launch/progress?request=" + resume
+        target = "pty-" + resume.replace("-", "")
+        row = until(lambda: lane_in(workspace, "gallery"), lambda lane: lane.get("terminal") == target)
+        assert row["conversation"] == gallery["conversation"]
+        assert workspace.get(progress) == {"state": "starting"}
+        (state.parent / "confirm-resume").touch()
+        starts = until(lambda: workspace.get(progress), lambda value: value["state"] == "ready")
         assert starts["terminal"] != gallery["terminal"] and starts["conversation"] == gallery["conversation"]
         restored = until(lambda: workspace.preview(starts)["output"], lambda text: "Restored exact session" in text)
         assert "First prompt" not in restored and "input from the crashed terminal" not in restored
         workspace.post("terminal/input", dict(old_input, lane=starts["terminal"]), 409)
         workspace.post("lane/resume-local", dict(identity, request=str(uuid4())), 409)
+        workspace.post("lane/restore", dict(recovery, request=str(uuid4())), 409)
+        assert workspace.get("/api/recovery") == []
+        counts = subprocess.check_output([str(ROOT / "bin/pitwall"), "features"], env=env, text=True)
+        web_counts = {fields[0]: int(fields[-1]) for line in counts.splitlines()
+                      if (fields := line.split()) and fields[0].startswith("web-")}
+        assert web_counts == {
+            "web-restore-requested": 1, "web-restore-rejected": 2, "web-restore-unconfirmed": 0,
+            "web-start-requested": 0, "web-start-rejected": 0, "web-start-unconfirmed": 0,
+        }
         with workspace.stream(starts) as response:
             live = read_event(response)
             workspace.post("terminal/input", dict(lane=starts["terminal"], stream=live["stream"], sequence=1, input="exit\r"))
         until(lambda: lane_in(workspace, "gallery"), lambda lane: lane.get("state") == "gone")
+        design_project = next(project["id"] for project in workspace.get("/api/launch")["projects"]
+                              if project["name"] == "design")
+        tmux_request = str(uuid4())
+        workspace.post("lane/start", dict(project=design_project, agent="codex", backend="tmux", request=tmux_request))
+        tmux_progress = "/api/launch/progress?request=" + tmux_request
+        started_tmux = until(lambda: workspace.get(tmux_progress), lambda value: value["state"] == "ready")
+        assert started_tmux["terminal"] != design["terminal"] and started_tmux["conversation"] != design["conversation"]
+        assert "Codex fixture ready" in workspace.preview(started_tmux)["output"]
+        pane = started_tmux["terminal"].split(",")[0]
+        tmux_session = subprocess.check_output(
+            tmux + ["display", "-p", "-t", pane, "#{@pitwall_session}"], env=env, text=True).strip()
+        assert tmux_session
+        tmux_trace, _ = replay_turns(workspace, started_tmux, dict(env, TMUX_PANE=pane), tmux_session)
         subprocess.run(tmux + ["kill-server"], env=env, check=True)
-        assert [lane["name"] for lane in workspace.lanes()] == ["gallery"]
+        remaining = workspace.get("/api/snapshot")
+        assert remaining["sources"] == {"tmux": "unavailable", "local-pty": "available"}
+        assert [lane["name"] for lane in remaining["lanes"]] == ["gallery"]
         assert workspace.get("/api/health")["workspace"] == "ready"
+        final = json.loads(subprocess.check_output(archive + ["--json"], env=env))
+        assert sorted((row["backend"], row["receiptKey"], row["available"]) for row in final) == [
+            ("pty", gallery["conversation"], True), ("tmux", started_tmux["conversation"], False),
+        ], final
+        # A daemon hook can be invoked elsewhere without cwd. Recovery must
+        # stay in the selected project, even after the tmux server is gone.
+        saved_folder = next(row["folder"] for row in final if row["backend"] == "tmux")
+        assert saved_folder == str(projects[1]), (saved_folder, str(projects[1]))
+        selected = next(row["id"] for row in final if row["backend"] == "pty")
+        subprocess.run(archive + ["--resume", selected], env=env, check=True, capture_output=True)
+        recovered = until(lambda: lane_in(workspace, "gallery"), lambda lane: lane.get("state") == "idle")
+        assert recovered["conversation"] == gallery["conversation"] and recovered["terminal"] != starts["terminal"]
+        pending = workspace.get("/api/recovery")
+        assert [(row["backend"], row["receiptKey"], row["available"]) for row in pending] == [
+            ("tmux", started_tmux["conversation"], False),
+        ], pending
+        # Replay the same hook stream as the tmux suite through the running host.
+        path = state / recovered["terminal"][4:]
+        session = json.loads((path / "status.json").read_text())["session"]
+        hook_env = dict(env, PITWALL_PTY_SOCKET=str(path / "tty"), PITWALL_PTY_HOST=str(HOST))
+        native_trace, completion = replay_turns(workspace, recovered, hook_env, session, state)
+        assert native_trace == tmux_trace, (native_trace, tmux_trace)
+        target = dict(lane=recovered["terminal"], conversation=recovered["conversation"])
+        workspace.post("lane/complete-review", dict(target, result="1:1"), 409)
+        assert lane_in(workspace, "gallery")["review"] == completion
+        workspace.post("lane/complete-review", dict(target, result=completion))
+        assert not lane_in(workspace, "gallery")["unread"]
 
 
 with tempfile.TemporaryDirectory(prefix="pw-pty-", dir="/tmp") as directory:

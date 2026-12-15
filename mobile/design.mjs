@@ -96,6 +96,12 @@ export function findLanes(lanes, query, filter = 'all') {
   });
 }
 
+export function sourceNotice(sources) {
+  if (sources?.tmux === 'unavailable') return 'tmux unavailable';
+  if (sources?.['local-pty'] === 'unavailable') return 'Local PTY unavailable';
+  return '';
+}
+
 export function emptyLanesMessage(lanes, filter) {
   if (!lanes.length) return 'No agent lanes are available.';
   if (filter === 'favorites' && !lanes.some((lane) => lane.favorite)) return 'No favorites yet.';

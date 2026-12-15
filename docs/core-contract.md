@@ -2,7 +2,7 @@
 
 The core owns conversation identity, lifecycle, review and recovery. Terminal backends own processes and terminal I/O. CLI, the tmux dashboard, Island and web clients render the core’s observations within their authorized scope.
 
-[Current architecture](architecture.svg) · [Target architecture](core-architecture.svg) · [Migration plan](roadmap.md#core-migration)
+[Current architecture](architecture.svg) · [Target architecture](core-architecture.svg) · [Migration plan](core-migration.md)
 
 ## Session inventory
 
@@ -42,7 +42,13 @@ This is the migration contract for the first native session pilot. The live pane
 
 ## Implementation
 
-The first normalization reuses the Bash hook, tmux source and Python readers. The contract is described by observable behavior and synthetic fixtures, so a later implementation can run the same checks. Evaluate a Rust executable when the first independent runtime proves it needs a long-lived observer, serialized event handling or terminal ownership. Compare startup latency, idle cost, failure recovery and packaging on that slice before moving additional callers.
+The Rust [lifecycle library](../runtime/core/src/lib.rs) owns turn state, pending request revisions, unread and review for the opt-in local PTY. It receives time and turn ordering from the caller. The host validates Codex identifiers, supplies UUIDv7 timestamps, owns terminal control and persists the existing status format. A hook without a stable permission ID cannot prove whether two permission events are the same request. The host revokes control on each such event. The POSIX tmux hook remains a separate writer for its own panes.
+
+The [offline comparison](core-migration.md#comparing-lifecycle-decisions) checks the POSIX writer against a Rust replay with synthetic inputs. Terminal adapters resolve ownership first. A failure applies to running work and stays attached to its result until another result or binding replaces it. The comparison adds no production hook process.
+
+The [shared terminal reader](../lib/pitwall_sessions.py) applies scope before deduplicating linked panes and hiding replaced terminals. The CLI agent list requires a known harness. Web can preview a scoped pane while its harness is still unknown. Terminal workspace snapshots include a `sources` map for tmux and configured local PTY. A failed source contributes no rows. If every configured terminal source fails, the workspace returns HTTP 503. The Codex App Server pilot remains separate.
+
+See the [runtime assessment](research/core-boundary.md) for shared turn tests, local measurements and implementation trade-offs.
 
 ### Local PTY trial
 

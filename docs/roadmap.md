@@ -34,6 +34,8 @@ Where pitwall goes next, and the rules it keeps on the way.
 
 ## Core migration
 
+Follow the [working migration plan](core-migration.md) for current coverage, delivery order, verification and rollback. The original phases below explain the scope of each pilot.
+
 The [core contract](core-contract.md) and [target diagram](core-architecture.svg) describe the destination. Each phase has an acceptance check and updates the surfaces it ships.
 
 | Phase | Change | Acceptance and documentation |

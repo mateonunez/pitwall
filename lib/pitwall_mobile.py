@@ -30,9 +30,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 # Isolated Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pitwall_archive import RecoveryArchive, SavedLane, in_recovery_scope, native_scope, recovery_key
 from pitwall_codex import codex_sessions
 from pitwall_launch import AGENTS, agent_choices, discover_agents
 from pitwall_pty import PROMPT_LIMIT, PtyLanes, TARGET as PTY_TARGET
+from pitwall_sessions import terminal_inventory
 from pitwall_tmux import read_lanes
 
 
@@ -196,18 +198,12 @@ def codex_snapshot(args):
 def snapshot(args, env):
     if getattr(args, "codex_socket", None):
         return codex_snapshot(args)
-    rows = workspace_tmux_rows(args, env)
     pty = getattr(args, "pty", None)
-    if pty:
-        native = [row for row in pty.lanes() if native_scope(args, row)]
-        replaced = {row["previous"] for row in native if row["pane_pid"] or row["agent_session"]}
-        rows.extend(row for row in native if row["id"] not in replaced)
+    sources, rows = terminal_inventory(env, scope=args, pty=pty)
+    if "available" not in sources.values():
+        raise ValueError("Workspace unavailable")
     lanes = []
-    seen = set()
     for row in rows:
-        if row["id"] in seen:
-            continue
-        seen.add(row["id"])
         state = row["display_state"]
         if state in STATES or row.get("backend") == "pty":
             lane = {
@@ -251,7 +247,7 @@ def snapshot(args, env):
             output = ""
         quotas = usage_rows(output, now)
     title = args.workspace or ("Projects" if args.root or args.exact_root else "All agents")
-    return {"workspace": title, "updatedAt": now, "lanes": lanes, "usage": quotas, "control": args.control,
+    return {"workspace": title, "sources": sources, "updatedAt": now, "lanes": lanes, "usage": quotas, "control": args.control,
             "bookmarks": bookmarks_enabled(args)}
 
 
@@ -262,14 +258,6 @@ def workspace_tmux_rows(args, env):
         if getattr(args, "pty", None):
             return []
         raise
-
-
-def native_scope(args, row):
-    folder = Path(row["folder"])
-    try:
-        return folder.resolve(strict=True) == folder and folder.is_dir() and in_recovery_scope(args, row["session"], str(folder))
-    except (OSError, RuntimeError):
-        return False
 
 
 def scoped_lane(args, env, target, conversation=None, *, ended=False):
@@ -292,17 +280,6 @@ def scoped_lane(args, env, target, conversation=None, *, ended=False):
                 raise ValueError("The agent session changed")
             return row
     raise ValueError("Terminal unavailable")
-
-
-def recovery_key(agent, session):
-    return hashlib.sha256(f"{agent}\n{session}".encode()).hexdigest()
-
-
-def in_recovery_scope(args, workspace, folder):
-    if args.workspace and workspace != args.workspace:
-        return False
-    return (not (args.root or args.exact_root) or folder in args.exact_root
-            or any(Path(folder).is_relative_to(root) for root in args.root))
 
 
 def recovery_progress(args, env, key):
@@ -330,27 +307,10 @@ def recovery_progress(args, env, key):
 
 
 def saved_lanes(args, env, key):
-    server = read_command(["tmux", "display-message", "-p", "#{pid}:#{start_time}"], env).strip()
-    if not REVIEW_REVISION.fullmatch(server):
+    archive = RecoveryArchive(args, env)
+    if not getattr(args, "pty", None) and not archive.tmux_server():
         raise ValueError("Workspace unavailable")
-    plans = read_command([str(ROOT / "bin/pitwall"), "restore", "--list", "--all", "--server", server], env)
-    entries = []
-    for record in plans.split("\n"):
-        fields = record.split("\t")
-        if len(fields) != 9:
-            continue
-        agent, sid, folder, workspace, _, name, _, _, updated = fields
-        if not in_recovery_scope(args, workspace, folder):
-            continue
-        if args.root or args.exact_root:
-            path = Path(folder)
-            if not path.is_dir() or path.resolve() != path:
-                continue
-        choice = hmac.new(key.encode(), f"{server}\n{record}".encode(), hashlib.sha256).hexdigest()
-        receipt_key = recovery_key(agent, sid)
-        entries.append(({"id": choice, "receiptKey": receipt_key, "agent": agent[:30], "name": name[:100],
-                         "workspace": workspace[:100], "updatedAt": int(updated)}, sid, server, record))
-    return sorted(entries, key=lambda entry: entry[0]["updatedAt"], reverse=True)
+    return [entry.public(key) for entry in archive.entries()]
 
 
 def bookmark_action(args, env, payload):
@@ -372,15 +332,6 @@ def bookmark_action(args, env, payload):
     else:
         command.extend(("--all", server))
     return read_command(command, env, timeout=15).strip().splitlines()[-1]
-
-
-def resume_agent(args, env, choice, key):
-    entry = next((row for row in saved_lanes(args, env, key) if hmac.compare_digest(row[0]["id"], choice)), None)
-    if entry is None:
-        raise ValueError("Saved lane changed")
-    _, sid, server, record = entry
-    read_command([str(ROOT / "bin/pitwall"), "restore", "--one", sid,
-                  "--server", server, "--record", record, "--closed"], env)
 
 
 def workspace_health(env):
@@ -528,8 +479,9 @@ def start_project(args, env, project, agent, request, backend="tmux", prompt="")
 
 def resume_pty(args, env, target, conversation, request):
     row = scoped_lane(args, env, target, conversation, ended=True)
-    details = {"name": row["window"], "workspace": row["session"]}
-    args.pty.start(details, row["folder"], args.pty.agent(env), request, env, previous=row)
+    entry = SavedLane("pty", row["harness"], row["agent_session"], row["window"],
+                      row["session"], row["folder"], row["since"], row["id"])
+    RecoveryArchive(args, env).resume(entry.selection(), request=request)
 
 
 def launch_progress(args, env, request):
@@ -540,6 +492,11 @@ def launch_progress(args, env, request):
             if not native_scope(args, row):
                 return {"state": "unconfirmed"}
             if row["pane_pid"]:
+                if expected := row.get("resume"):
+                    if row["state"] == "live":
+                        return {"state": "starting"}
+                    if row["agent_session"] != expected:
+                        return {"state": "unconfirmed"}
                 return {"state": "ready", "terminal": target, "conversation": conversation_id(row)}
             return {"state": "starting" if row["starting"] else "ended"}
     fields = "#{pane_id}\t#{pane_pid}\t#{@pitwall_launch_request}"
@@ -552,8 +509,9 @@ def launch_progress(args, env, request):
     panes = {fields[0] for line in markers.splitlines() if len(fields := line.split("\t")) == 3
              and fields[2] == f"{request}:{fields[1]}"}
     for row in read_lanes(args.workspace, args.root, args.exact_root, env):
-        if row["id"] in panes and row["agent_session"] and row["display_state"] in STATES:
-            return {"state": "ready", "terminal": terminal_target(row), "conversation": conversation_id(row)}
+        if row["id"] in panes and row["display_state"] in STATES:
+            return {"state": "ready" if row["agent_session"] else "setup",
+                    "terminal": terminal_target(row), "conversation": conversation_id(row)}
     return {"state": "starting" if panes else "unconfirmed"}
 
 
@@ -1120,6 +1078,21 @@ class RequestReceipts:
         name = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
         self.file = self.directory / (name + ".json")
         self.lock = self.directory / (name + ".lock")
+        self.feature_env = (
+            dict(env, PITWALL_FEATURE_USAGE="on", PITWALL_FEATURE_COUNT="1")
+            if getattr(args, "feature_usage", False) else None
+        )
+
+    def record_result(self, kind, status):
+        if self.feature_env is None or kind not in ("start", "restore"):
+            return
+        outcome = {204: "requested", 409: "rejected", 503: "unconfirmed"}[status]
+        try:
+            subprocess.run([str(ROOT / "bin/pitwall"), "_feature", f"web-{kind}-{outcome}"],
+                           env=self.feature_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=1)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def read(self):
         try:
@@ -1163,7 +1136,8 @@ class RequestReceipts:
                 status = request_result(run)
                 records[request][2] = status
                 save_private(self.file, json.dumps(records).encode())
-                return status, REQUEST_RESULTS[kind][status]
+            self.record_result(kind, status)
+            return status, REQUEST_RESULTS[kind][status]
         except SNAPSHOT_ERRORS:
             return RECEIPTS_UNAVAILABLE
 
@@ -1656,7 +1630,7 @@ def serve(args, env):
                     self.reply(200, json.dumps(names).encode(), "application/json")
             elif args.control and self.path == "/api/recovery":
                 try:
-                    rows = [entry[0] for entry in saved_lanes(args, env, control_token)]
+                    rows = saved_lanes(args, env, control_token)
                 except SNAPSHOT_ERRORS:
                     self.reply(503, b"Saved lanes unavailable.")
                 else:
@@ -1838,6 +1812,7 @@ def serve(args, env):
         def recorded_request(self, request, identity, run):
             if request is None:
                 status = request_result(run)
+                receipts.record_result(identity[0], status)
                 self.reply(status, REQUEST_RESULTS[identity[0]][status])
                 return
             if not REQUEST_ID.fullmatch(request):
@@ -1922,8 +1897,9 @@ def serve(args, env):
                     choice = payload["saved"]
                     if not RECOVERY_KEY.fullmatch(choice):
                         raise ValueError("Invalid saved lane")
-                    self.recorded_request(payload.get("request"), ("restore", choice),
-                                       lambda: resume_agent(args, env, choice, control_token))
+                    request = payload.get("request")
+                    self.recorded_request(request, ("restore", choice),
+                                          lambda: RecoveryArchive(args, env).resume(choice, control_token, request))
                     return
                 if is_start and "project" in payload:
                     project, agent, request = payload["project"], payload["agent"], payload["request"]
@@ -2191,7 +2167,7 @@ def mobile_service(args, env, tmux_socket=None):
         forwarded.extend(("--socket", tmux_socket))
     if args.pty:
         forwarded.extend(("--pty-state", str(args.pty.directory), "--pty-host", str(args.pty.host)))
-    for field in ("workspace", "tailscale_user", "origin", "push_state", "terminal", "control", "include_usage"):
+    for field in ("workspace", "tailscale_user", "origin", "push_state", "terminal", "control", "include_usage", "feature_usage"):
         value = getattr(args, field)
         if value:
             forwarded.append("--" + field.replace("_", "-"))
@@ -2242,7 +2218,16 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="loopback port (default: 8765)")
     parser.add_argument("--tailscale-user", help="require this exact Tailscale Serve login")
     parser.add_argument("--include-usage", action="store_true", help="include this server's cached account-wide limits")
+    parser.add_argument("--feature-usage", action="store_true", help="count web start and resume outcomes locally (requires --control)")
     args = parser.parse_args()
+    if args.feature_usage and not args.control:
+        parser.error("--feature-usage requires --control.")
+    if os.environ.get("PITWALL_FEATURE_USAGE") == "off":
+        args.feature_usage = False
+    if args.control and not (args.pty_host or args.pty_state):
+        host, state = os.environ.get("PITWALL_PTY_HOST"), os.environ.get("PITWALL_PTY_STATE")
+        if host and state:
+            args.pty_host, args.pty_state = host, state
     if bool(args.pty_host) != bool(args.pty_state):
         parser.error("--pty-host and --pty-state must be provided together.")
     if args.pty_state and (not args.control or args.codex_socket or not Path(args.pty_state).is_absolute()

@@ -41,6 +41,7 @@ pitwall: see and steer coding agents from tmux
   pitwall bookmark save NAME [@N | %N]  save a named lane or, with no lane, the whole fleet
   pitwall bookmark list    list manual bookmarks
   pitwall bookmark resume NAME [--dry]  reopen saved conversations
+  pitwall archive [--json | --resume <id>]     browse and resume saved lanes across terminal backends
   pitwall restore [--dry | --one <session-id>]  reopen recoverable lanes
   pitwall forget <id>       drop a saved lane (a session id or its first characters)
   pitwall new <name> [--agent claude|codex]   a worktree (gwm), a window there and an agent in it
@@ -503,7 +504,7 @@ cycle_workspace() {
 PLUGINS=${XDG_DATA_HOME:-$HOME/.local/share}/pitwall/plugins
 PINDEX=$STATE/plugins.tsv
 LANE_EVENTS='lane.state lane.urgent' # what plugins can listen to
-BUILTINS='ls sessions desktop peek go answer send seen next dash board stats features settings plan quota saved bookmark restore forget new done ws up move install doctor demo keys plugin plugins version help island mobile agents'
+BUILTINS='ls sessions desktop peek go answer send seen next dash board stats features settings plan quota saved archive bookmark restore forget new done ws up move install doctor demo keys plugin plugins version help island mobile agents'
 
 manifest() { # manifest <dir> → key <tab> value, plugin.toml's top level (tables, if any, are not read)
   awk '
@@ -1728,6 +1729,7 @@ case ${1:-} in
   _label) shift; cmd_label "$@" ;;
   quota) shift; cmd_quota "${1:-}" ;;
   saved) cmd_saved ;;
+  archive) shift; exec python3 -I "$DIR/lib/pitwall_archive.py" "$@" ;;
   bookmark) shift; cmd_bookmark "$@" ;;
   restore) shift; cmd_restore "$@" ;;
   _restore-checkpoint) shift; cmd_restore_checkpoint "$@" ;;

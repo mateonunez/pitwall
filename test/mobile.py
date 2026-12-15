@@ -1035,6 +1035,8 @@ with tempfile.TemporaryDirectory(prefix="pitwall-mobile-", dir="/tmp") as direct
             assert json.loads(get(port, progress)[1]) == {"state": "starting"}
             tmux("set", "-p", "-t", pane, "@pitwall_harness", "codex")
             tmux("set", "-p", "-t", pane, "@pitwall_state", "idle")
+            setup = json.loads(get(port, progress)[1])
+            assert setup["state"] == "setup" and setup["terminal"].startswith(pane + ",") and setup["conversation"] == ""
             tmux("set", "-p", "-t", pane, "@pitwall_session", "new-project-session")
             confirmed = json.loads(get(port, progress)[1])
             assert confirmed["state"] == "ready" and confirmed["terminal"].startswith(pane + ",")

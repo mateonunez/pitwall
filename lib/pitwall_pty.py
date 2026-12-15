@@ -20,6 +20,12 @@ START_GRACE = 12
 PROMPT_LIMIT = 4096
 
 
+def visible_lanes(rows):
+    replaced = {(row["previous"], row["resume"]) for row in rows
+                if row.get("previous") and row.get("resume") and row["resume"] == row["agent_session"]}
+    return [row for row in rows if row["pane_pid"] or (row["id"], row["agent_session"]) not in replaced]
+
+
 def read_record(path):
     with path.open("rb") as source:
         payload = source.read(16385)
@@ -64,11 +70,19 @@ class PtyLanes:
 
     def agent(self, env):
         search = os.pathsep.join(path for path in env.get("PATH", "").split(os.pathsep) if os.path.isabs(path))
-        return shutil.which("codex", path=search) if search and self.host else None
+        return shutil.which("codex", path=search) if search and self.host and shutil.which(str(self.host), path=search) else None
 
     def row(self, target):
         path = self.path(target)
         record = read_record(path / "lane.json")
+        # Reject a partial record here so every reader can isolate just this lane.
+        if (type(record.get("created")) is not int
+                or any(not isinstance(record.get(key), str) for key in ("window", "session", "folder"))
+                or not os.path.isabs(record["folder"]) or "\x00" in record["folder"]
+                or not isinstance(record.get("resume", ""), str)
+                or (record.get("previous") is not None and not isinstance(record["previous"], str))):
+            raise ValueError("Invalid local terminal metadata")
+        record.setdefault("origin", None)
         try:
             status = read_record(path / "status.json")
         except FileNotFoundError:
@@ -89,6 +103,8 @@ class PtyLanes:
             state = "live" if starting else "gone"
         unread = alive and status.get("unread", False)
         session = status.get("session") or record.get("resume") or ""
+        if not isinstance(session, str) or type(status.get("since", record["created"])) is not int:
+            raise ValueError("Invalid local terminal status")
         return dict(record, id=target, backend="pty", harness="codex", pane_pid=alive,
                     agent_session=session if SESSION.fullmatch(session) else "",
                     state=state, display_state=state, since=status.get("since", record["created"]),

@@ -116,6 +116,7 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
   async function check(entry, current, dispatched = false) {
     fields.hidden = true;
     offer('Checking…', `Checking ${entry.name}.`, { usable: false, tone: 'busy' });
+    let waiting = false;
     try {
       const result = dispatched || entry.dispatched ? null
         : await laneAction('request-status', { request: entry.request, kind: entry.kind ?? 'start' }, current);
@@ -137,9 +138,11 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
         if (!response.ok) throw new Error('Start unavailable');
         const progress = await response.json();
         if (!current()) return;
-        if (progress.state === 'ready') {
+        waiting = progress.state === 'starting';
+        if (progress.state === 'ready' || progress.state === 'setup') {
           ready = progress;
-          offer('Open terminal', `${entry.name} is ready.`, { tone: 'ready' });
+          offer('Open terminal', progress.state === 'setup' ? `Continue setup in the ${entry.name} terminal.`
+            : `${entry.name} is ready.`, { tone: 'ready' });
           return;
         }
         if (progress.state === 'ended') {
@@ -150,9 +153,12 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
         if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 750));
       }
     } catch {
-      // A receipt still owns the start. Only its lookup can confirm the result.
+      waiting = false;
     }
-    if (current()) offer('Check start', `Waiting for the agent in ${entry.name}.`, { canClear: true, tone: 'busy' });
+    if (current()) {
+      offer('Check start', waiting ? `Waiting for the agent in ${entry.name}.`
+        : `Could not confirm the start in ${entry.name}.`, { canClear: true, tone: waiting ? 'busy' : 'error' });
+    }
   }
 
   const isCurrent = (id) => () => panel.open && dialog === id;
@@ -212,7 +218,7 @@ export function projectLaunch(receipts, { embedded, openTerminal }) {
           prompt.value = '';
           if (!embedded) panel.close();
           return true;
-        });
+        }, { preview: pending.kind === 'restore' });
       } catch {
         if (current()) offer('Open terminal', 'The agent changed or is no longer available.');
       }

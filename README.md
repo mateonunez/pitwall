@@ -69,6 +69,8 @@ After setting up Pitwall in tmux, run `pitwall island` from the tmux server you 
 
 Run `pitwall sessions` to see the local agent inventory, from tmux and, on macOS, ChatGPT Desktop. The inventory works outside tmux. With `--json`, each source reports whether it is available, unavailable or unsupported. Each item has a source-local ID, an agent, an optional name and conversation ID, and a live state when the source provides it. See the [core contract](docs/core-contract.md#session-inventory) for field and state semantics.
 
+For the [local PTY trial](docs/core-contract.md#local-pty-trial), pass `--pty-state` and the same private state directory to `pitwall sessions`. The workspace shows which terminal source is unavailable while continuing to show lanes from the other source.
+
 On macOS, `pitwall desktop` lists conversations held by the local server bundled with ChatGPT Desktop. Choose an ID and run `pitwall desktop open ID` to open it in the app. Use `pitwall desktop --json` for the Desktop list alone.
 
 This experiment uses the Desktop process's open writer-lock files. Desktop can hold a conversation while it is idle or while another chat is selected. The list includes titles when they are available in the local Codex index. It reads no transcripts and reports no turn or approval state.
@@ -145,13 +147,13 @@ Use **View → Find output** to search recent history. **Copy private link** and
 
 With control enabled, **New agent** lists the directories of live lanes, registered recipes and configured roots in this server's scope. Search by project name, workspace or path. Select a project and one of the supported agents discovered on the Mac. `pitwall agents --json` uses the same lookup against the selected tmux server's PATH. An inactive project's workspace is created when you start the agent. Its recipe commands are left for `pitwall up`.
 
-A start stays pending until the agent checks in. Use **Check start** after a reload or lost connection. For tmux, **Prompt draft** appears in **Reply** when you open the confirmed terminal. For Local PTY, **Start with prompt** submits the first turn when Codex starts.
+Use **Check start** after a reload or lost connection. During first-run setup, **Open terminal** opens the new tmux pane before the agent checks in. Opening a new launch enables input. For tmux, **Prompt draft** appears in **Reply** when you open the confirmed terminal. For Local PTY, **Start with prompt** submits the first turn when Codex starts.
 
-With control enabled, **Saved agents** lists inactive sessions in the server's allowed scope, including sessions whose tmux slot has since been reused. Search by lane, workspace or agent and use the last saved date to tell similar entries apart. **Resume** checks the record you selected and opens a new tab in its workspace. The same archive is available in the tmux dashboard under **Find a saved agent** and in Island under **Archive**. Use **View → New agent here** inside a terminal to start another agent in that lane's current folder and workspace.
+With control enabled, **Saved agents** lists inactive tmux and Local PTY conversations in the web service's allowed projects. Search by lane, workspace or agent. **Resume** reopens the selected conversation on its saved terminal backend. Call `pitwall archive --json` to list the same records locally and `pitwall archive --resume <id>` to reopen one. Island's **Archive** uses that command. It reads the default Local PTY state at `${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/pty` and finds `pitwall-pty` on PATH. Set `PITWALL_PTY_STATE` and `PITWALL_PTY_HOST` in the environment shared by the clients when using a custom setup. The tmux dashboard also exposes its saved sessions under **Find a saved agent**.
 
 If the connection drops during **Start agent** or **Resume**, the panel checks the original request's receipt. Unconfirmed requests stay available after a reload in the same browser tab and when reopening the native iPhone app. Open **New agent** from the original lane or reopen **Saved agents**, then choose **Check status**. Checking a receipt leaves the terminal state untouched. Pitwall keeps the most recent 128 receipts for agent actions and draft insertions per mobile configuration on the Mac, including after a web service restart. If a launch receipt stays uncertain, check the workspace before choosing **Clear check** and starting again.
 
-After **Resume** is accepted, **Check lane** looks for a matching SessionStart from Codex, Claude or Hermes. Once the same session reconnects, **Open terminal** opens its pane in read-only mode. For harnesses without confirmation, use the workspace to inspect the result.
+After **Resume** is accepted, **Check lane** looks for a matching SessionStart from Codex, Claude or Hermes. Once the same session reconnects, **Open terminal** opens it in read-only mode. For harnesses without confirmation, use the workspace to inspect the result.
 
 To try Codex outside tmux, enable the [local PTY backend](docs/core-contract.md#local-pty-trial).
 Then select **Local PTY** under **New agent → Terminal**.
@@ -443,6 +445,8 @@ If you used the former `pitwall handoff` command, your notes are still Markdown 
 
 ### Feature usage
 
+Start the web workspace with `pitwall mobile --control --feature-usage` to count start and resume request outcomes in `pitwall features`. Rechecking or replaying a receipt does not count again. The counters record dispatch outcomes, so a requested resume still needs a matching agent session before the terminal is ready. They contain feature IDs only and stay on this Mac.
+
 `pitwall features` ranks recorded use of dashboard and CLI features over UTC calendar days. A zero means no recorded use in that window since tracking began. Explicit plugin visits, actions and CLI commands are counted per plugin. Hooks, automatic refreshes and restored plugin views do not add feature events.
 
 Lanes counts searches started by typing or with F1 and F2, and the time bands for searches that lead to opening a lane. Restore counts requests, resume commands sent, matching SessionStart confirmations from Claude, Codex and Hermes, and launches without a matching confirmation within 45 seconds. A request reserves its session while it starts. If the pane is still a shell at the deadline, its saved record becomes eligible for retry. Recovery also counts unavailable sessions, autosaved records and expired records. Retention applies to inactive records.
@@ -498,7 +502,7 @@ Set **Settings → Keyboard shortcuts → Navigation layout** or run `pitwall se
 
 ## How it fits together
 
-The diagram below shows the current tmux-backed workspace. The [target architecture](docs/core-architecture.svg) and [migration plan](docs/roadmap.md#core-migration) describe how session state moves into the core.
+The diagram below shows the current tmux-backed workspace. The [target architecture](docs/core-architecture.svg) and [migration plan](docs/core-migration.md) describe how session state moves into the core.
 
 ![Pitwall architecture showing the shared tmux workspace, the native macOS Island, and the optional web service behind private Tailscale Serve.](docs/architecture.svg)
 
@@ -514,7 +518,7 @@ What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Develop
 
-`test/run.sh` runs the tmux integration checks on a throwaway server. On macOS, `swift test --package-path macos` runs the native tests and `pitwall island --build-only` builds the app bundle. [AGENTS.md](AGENTS.md) has the rules for changing me.
+`test/run.sh` runs the tmux integration checks on a throwaway server. With Cargo installed, the suite also runs the Rust lifecycle and local terminal tests. Run `cargo test --locked --manifest-path runtime/core/Cargo.toml` to test the lifecycle on its own. On macOS, `swift test --package-path macos` runs the native tests and `pitwall island --build-only` builds the app bundle. [AGENTS.md](AGENTS.md) has the rules for changing me.
 
 The web and iPhone workspace share their palettes, control sizes, and lane presentation in [mobile/design.mjs](mobile/design.mjs). After editing the tokens, run `node mobile/sync-design.mjs` to update the generated CSS block. The test suite checks that the block matches its source.
 

@@ -86,6 +86,61 @@ class Desktop(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
+    def test_partial_tmux_read_does_not_publish_incomplete_inventory(self):
+        partial = dict(id="%0", server="1:2", state="working", harness="codex")
+        with patch("sys.platform", "linux"), patch.dict(
+            INVENTORY.__globals__, read_lanes=lambda *_: [partial],
+        ):
+            result = INVENTORY({})
+        self.assertEqual(result["sources"]["tmux"], "unavailable")
+        self.assertEqual(result["sessions"], [])
+
+    def test_replacement_outside_scope_cannot_hide_a_visible_lane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            approved = str(Path(directory).resolve())
+            scope = SimpleNamespace(root=[], exact_root=[approved], workspace="")
+            old = dict(id="old", agent_session=THREAD, pane_pid=False, folder=approved, session="test")
+            new = dict(old, id="new", previous="old", resume=THREAD, folder=str(Path(approved).parent))
+            pty = Mock()
+            pty.lanes.return_value = [old, new]
+            with patch.dict(INVENTORY.__globals__, read_lanes=Mock(side_effect=OSError)):
+                sources, rows = INVENTORY.__globals__["terminal_inventory"]({}, scope=scope, pty=pty)
+            self.assertEqual(sources, {"tmux": "unavailable", "local-pty": "available"})
+            self.assertEqual(rows, [old])
+
+    def test_local_inventory_isolates_bad_records_and_hides_replaced_lanes(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, patch("sys.platform", "linux"), patch.dict(
+            INVENTORY.__globals__, read_lanes=lambda *_: [],
+        ):
+            root = Path(directory)
+
+            def ended(name, previous=None):
+                path = root / (name * 32)
+                path.mkdir()
+                record = dict(created=1, window=name, session="demo", origin=None, folder=directory,
+                              previous=previous, resume=THREAD if previous else "")
+                (path / "lane.json").write_text(json.dumps(record))
+                (path / "status.json").write_text(json.dumps(dict(exited=True, session=THREAD)))
+                return "pty-" + path.name
+
+            original = ended("a")
+            current = ended("b", original)
+            status = root / ("a" * 32) / "status.json"
+            status.write_text(json.dumps(dict(exited=True, session=STALE)))
+            rows = INVENTORY({}, pty_state=directory)["sessions"]
+            self.assertEqual({row["id"] for row in rows}, {original, current})
+            status.write_text(json.dumps(dict(exited=True, session=THREAD)))
+            broken = root / ("c" * 32)
+            broken.mkdir()
+            for invalid in ({"created": 1}, {"created": None}, {"session": [], "window": 2, "created": 1}):
+                with self.subTest(invalid=invalid):
+                    (broken / "lane.json").write_text(json.dumps(invalid))
+                    result = INVENTORY({}, pty_state=directory)
+                    self.assertEqual(result["sources"]["local-pty"], "available")
+                    self.assertEqual([row["id"] for row in result["sessions"]], [current])
+                    with self.assertRaises(ValueError):
+                        INVENTORY.__globals__["PtyLanes"](directory).lanes(strict=True)
+
     def test_inventory_uses_the_tmux_display_states_used_by_web(self):
         fixture = ROOT / "test/fixtures/session-state.json"
         cases = json.loads(fixture.read_text(encoding="utf-8"))
