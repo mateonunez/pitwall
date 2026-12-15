@@ -136,7 +136,7 @@ recover SessionEnd '{"session_id":"recover-new","reason":"clear"}'
 recover SessionStart '{"session_id":"recover-old"}'
 # A new prompt can arrive during an idle hint or failure without changing the
 # Working label or the second stored in @pitwall_since.
-for delayed in Notification StopFailure; do
+for delayed in Notification StopFailure PermissionRequest; do
   recover UserPromptSubmit '{"session_id":"recover-old"}'
   rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
   STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
@@ -148,8 +148,22 @@ for delayed in Notification StopFailure; do
   recover UserPromptSubmit '{"session_id":"recover-old"}'
   : >"$XDG_CONFIG_HOME/stop-barrier/release"
   wait "$slow_end"
-  eq "a delayed $delayed cannot settle a new working turn" "$(state "$REC")" working
+  eq "a delayed $delayed cannot replace a new working turn" "$(state "$REC")" working
 done
+
+recover PermissionRequest '{"session_id":"recover-old"}'
+rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
+STOP_BLOCK_ON=if-shell STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+  recover PermissionRequest '{"session_id":"recover-old"}' &
+slow_ask=$!
+i=0
+while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+eq "a replacement permission reached its write barrier" "$(test -e "$XDG_CONFIG_HOME/stop-barrier/ready" && echo ready)" ready
+recover PermissionRequest '{"session_id":"recover-old"}'
+latest=$($T show -pv -t "$REC" @pitwall_request)
+: >"$XDG_CONFIG_HOME/stop-barrier/release"
+wait "$slow_ask"
+eq "a delayed permission cannot replace the latest request" "$($T show -pv -t "$REC" @pitwall_request)" "$latest"
 
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover Stop '{"session_id":"recover-old", "background_tasks": [ {"type":"subagent","status":"running"} ]}'
@@ -258,8 +272,8 @@ eq "a lane that asks keeps its question and its answers" "$($T display -p -t "$Q
 pw() { TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" "$@"; }
 request=$($T display -p -t "$QP" '#{@pitwall_request}')
 since=$($T display -p -t "$QP" '#{@pitwall_since}')
-hook "$QP" PermissionRequest
-eq "duplicate waiting events keep the request identity" "$($T display -p -t "$QP" '#{@pitwall_request}')" "$request"
+hook "$QP" Notification '{"notification_type":"permission_prompt"}'
+eq "a waiting reminder keeps the request identity" "$($T display -p -t "$QP" '#{@pitwall_request}')" "$request"
 eq "a waiting lane exports its request identity" "$(pw ls --json | python3 -I -c 'import json,sys; print(next(x["request"] for x in json.load(sys.stdin) if x["window"]=="qa"))')" "$request"
 $T set -p -t "$QP" @pitwall_question preserved
 pw _question "$QP" "$since" "$request.0"
@@ -612,8 +626,11 @@ eq "its command is pitwall's, and the help lists it" "$(pw tune up) $(pw --help 
 eq "the report counts the plugin command and lists the unopened view at zero" \
   "$(pw features | awk '$1 == "plugin.demo.command" || $1 == "plugin.demo.view" { print $1, $4 }')" \
   "$(printf '%s\n' 'plugin.demo.command 1' 'plugin.demo.view 0')"
-$T set -p -t "$P2" @pitwall_state working
+$T set -p -t "$P2" @pitwall_state working \; set -p -t "$P2" @pitwall_session plugin-test
 hook "$P2" PermissionRequest
+hook "$P2" PermissionRequest '{"session_id":"foreign"}' claude
+eq "an unbound or foreign permission cannot take a bound pane" "$(state "$P2")" working
+hook "$P2" PermissionRequest '{"session_id":"plugin-test"}' claude
 i=0; while ! grep -q asking "$PLUG/demo/events" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 eq "a lane's state change reaches the plugins that listen" "$(cat "$PLUG/demo/events" 2>/dev/null)" "lane.state $P2 working asking"
 $T set -g @pitwall_seg_demo 7

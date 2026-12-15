@@ -169,7 +169,9 @@ impl Lifecycle {
             }
             return Unchanged;
         }
-        if self.session != session {
+        if self.session != session
+            || (event == Permission && turn.is_empty() && !self.turn.is_empty())
+        {
             return Unchanged;
         }
         let new_turn = !turn.is_empty() && turn != self.turn;
@@ -203,9 +205,7 @@ impl Lifecycle {
                 // With no stable upstream request ID, a second permission
                 // could be a different question. Never reuse input authority.
                 self.set_state(Asking, now);
-                if new_turn {
-                    self.since = now;
-                }
+                self.since = now;
                 self.revision += 1;
                 self.request = Some(format!("{}.{}", self.since, self.revision));
             }

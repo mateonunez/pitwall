@@ -53,7 +53,7 @@ def step(event, expected, turn="", session="fixture"):
 
 
 def snapshot(expected, delegates=(), monitors=(), waits=0, child=None):
-    item, state = step("SubagentStop" if child else "Stop", expected)
+    item, state = step("SubagentStop" if child is not None else "Stop", expected)
     item.update(tasks=dict(delegates=delegates, monitors=monitors, waits=waits), child=child)
     return item, state
 
@@ -66,7 +66,7 @@ def hook_payload(item):
         payload["agent_id"] = item["child"]
     if tasks := item.get("tasks"):
         payload["background_tasks"] = [
-            *[dict(type="subagent", status="running", id=d) for d in tasks["delegates"]],
+            *[dict(type="subagent", status="running", **({"id": d} if d else {})) for d in tasks["delegates"]],
             *[dict(type="monitor", status="running", id=m) for m in tasks["monitors"]],
             *[dict(type="shell", status="running", command="gh run watch 123", id=f"s{i}")
               for i in range(tasks["waits"])],
@@ -85,6 +85,10 @@ def traces():
         event, turn, state = line.split()
         shared.append(step(event, state, turn))
     yield "codex", "turn-order", shared
+    yield "codex", "same-turn", [
+        bind, step("UserPromptSubmit", "working", FIRST), step("PermissionRequest", "asking", FIRST),
+        step("PermissionRequest", "asking", FIRST), ask, step("Stop", "done", FIRST),
+    ]
     yield "codex", "replace-question", [
         bind, step("UserPromptSubmit", "working", FIRST), step("PermissionRequest", "asking", FIRST),
         step("PermissionRequest", "asking", NEXT), step("Stop", "asking", FIRST),
@@ -113,6 +117,18 @@ def traces():
         bind, prompt, snapshot("working", child="early"), snapshot("done", ["early"]),
         prompt, snapshot("working", ["early"]), snapshot("done", child="early"),
     ]
+    yield "claude", "partial-identity", [
+        bind, prompt, snapshot("working", ["live", ""], ["watch"]),
+        snapshot("working", child="old"), snapshot("working", child=""),
+        snapshot("working", child="live"), snapshot("working", ["remaining"]),
+        snapshot("done", child="remaining"),
+    ]
+    yield "claude", "unnamed-child", [
+        bind, prompt, snapshot("working", [""]), snapshot("working", child="stale"),
+        snapshot("working", ["named"], child="first"), snapshot("done", child="named"),
+        prompt, snapshot("working", [""]), snapshot("working", child="old"),
+        snapshot("working", ["old"]), snapshot("done", child="old"),
+    ]
     yield "claude", "watch-deadline", [
         bind, prompt, snapshot("done", monitors=["watch"], waits=1), step("Expire", "done"),
         snapshot("done", monitors=["watch"], waits=1), step("Read", "idle"),
@@ -122,6 +138,7 @@ def traces():
     yield "claude", "parked-worker", [bind, prompt, ask, tool, stop, prompt, stop]
     yield "hermes", "gateway", [bind, prompt, ask, tool, stop]
     for agent in ("codex", "claude", "hermes"):
+        yield agent, "unordered-questions", [bind, prompt, ask, ask, tool, stop]
         yield agent, "read-replay", [
             bind, prompt, stop, step("Read", "idle"), step("Stop", "idle"), prompt, stop,
         ]
@@ -183,7 +200,8 @@ def compare(directory):
                     hook_env["TMUX_PANE"] = ""
                     if name == "parked-worker":
                         payload["session_id"] = WORKER
-                replacement = name == "replace-question" and item["turn"] == NEXT and item["event"] == "PermissionRequest"
+                replacement = (item["event"] == "PermissionRequest" and observed and observed[-1]["request"]
+                               and (name != "same-turn" or item["turn"]))
                 calls = work / "calls"
                 counted = dict(hook_env, PATH=f"{wrapper}:{env['PATH']}", REAL_TMUX=shutil.which("tmux"))
                 if replacement:

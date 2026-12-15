@@ -221,7 +221,7 @@ pane_info() {
   resume_field=''
   [ "$event" != SessionStart ] || resume_field="$TAB#{?#{@pitwall_resume_pending},#{@pitwall_resume_pending},-}"
   [ -z "$worker" ] || resume_field="$TAB-$TAB#{?#{@pitwall_claude_job},#{@pitwall_claude_job},-}"
-  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{==:#{@pitwall-urgent-after},},600,#{@pitwall-urgent-after}}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_monitor_key},#{@pitwall_monitor_key},-}$TAB#{?#{@pitwall_monitor_until},#{@pitwall_monitor_until},0}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{?#{@pitwall_monitor_tasks},#{@pitwall_monitor_tasks},-}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}$TAB#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-}$TAB#{?#{@pitwall_reviewed},1,0}$TAB#{?#{@pitwall_delegate_ids},#{@pitwall_delegate_ids},-}$resume_field" 2>/dev/null) || return 1
+  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{==:#{@pitwall-urgent-after},},600,#{@pitwall-urgent-after}}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_monitor_key},#{@pitwall_monitor_key},-}$TAB#{?#{@pitwall_monitor_until},#{@pitwall_monitor_until},0}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{?#{@pitwall_monitor_tasks},#{@pitwall_monitor_tasks},-}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}$TAB#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-}$TAB#{?#{@pitwall_reviewed},1,0}$TAB#{?#{@pitwall_delegate_ids},#{@pitwall_delegate_ids},-}$TAB#{?#{@pitwall_request},#{@pitwall_request},-}$resume_field" 2>/dev/null) || return 1
   case $info in *"$TAB@"*) ;; *) return 1 ;; esac # tmux 3.7 prints empty fields, and exits 0, for a pane that is gone
 }
 resolved_pane='' worker=''
@@ -250,7 +250,7 @@ else
   TMUX_PANE=$(resolve) && pane_info || exit 0
   resolved_pane=1
 fi
-IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_watch_key old_watch_until old_watch_shell old_watch_tasks old_failed old_delegated old_foreground old_finished automanaged old_watch_source was_read old_delegate_key resume_pending active_job <<EOF
+IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_watch_key old_watch_until old_watch_shell old_watch_tasks old_failed old_delegated old_foreground old_finished automanaged old_watch_source was_read old_delegate_key old_request resume_pending active_job <<EOF
 $info
 EOF
 [ "$harness" = hermes ] && [ -n "$resolved_pane" ] && [ -z "$hermes_cwd" ] && [ "$pane_cwd" != - ] && CWD=$pane_cwd
@@ -262,6 +262,11 @@ fi
 [ "$current" = - ] && current=''
 [ "$stored" = - ] && stored=''
 [ "$stored_turn" = - ] && stored_turn=''
+if [ "$state" = asking ]; then
+  [ -z "$stored" ] || [ "$sid" = "$stored" ] || exit 0
+  [ -z "$stored_turn" ] || [ -n "$turn" ] || exit 0
+  [ "$current" != gone ] || exit 0
+fi
 if [ -n "$worker" ]; then
   [ "$stored:$win" = "$sid:$owner_win" ] || exit 0
   case $current in idle | "done" | asking | working) ;; *) exit 0 ;; esac
@@ -284,7 +289,7 @@ live_finished='#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}'
 delegate_key=''
 resolve_delegation() {
   [ -n "$delegated" ] || return 0
-  # Only a complete set of validated IDs can disambiguate equally sized groups.
+  # Keep the named subset. A partial set cannot certify the last exit.
   delegate_key=: known=0
   for child in $delegate_ids; do
     case $old_finished in
@@ -292,7 +297,8 @@ resolve_delegation() {
       *) delegate_key="$delegate_key$child:"; known=$((known + 1)) ;;
     esac
   done
-  if [ "$known" = 0 ] || [ "$known" != "$delegated" ]; then delegate_key=-; fi
+  if [ "$delegated" = 0 ]; then delegate_key=-
+  elif [ "$known" != "$delegated" ]; then delegate_key="partial$delegate_key"; fi
   [ -z "$delegated" ] || [ "$delegated" -eq 0 ] || state=working
 }
 case $harness:$event in
@@ -303,23 +309,29 @@ case $harness:$event in
     [ -n "$sid" ] && [ "$sid" = "$stored" ] && [ "$current" != gone ] || exit 0
     json_field agent_id
     # A previous turn's child cannot settle this turn or replace its watches.
-    # Before the parent snapshot arrives, still remember early completions.
-    if [ "$old_delegated" -gt 0 ] && [ "$old_delegate_key" != - ]; then
-      case $value in '' | *[!A-Za-z0-9._-]*) exit 0 ;; esac
-      case $old_delegate_key in *":$value:"*) ;; *) exit 0 ;; esac
+    case $value in '' | *[!A-Za-z0-9._-]*) exit 0 ;; esac
+    # Remember early exits before the parent snapshot, or a known child.
+    remember=1
+    if [ "$old_delegated" -gt 0 ]; then
+      case $old_delegate_key in
+        partial:|-) remember='' ;;
+        *":$value:"*) ;;
+        *) exit 0 ;;
+      esac
     fi
-    case $value in
-      '' | *[!A-Za-z0-9._-]*) ;;
-      *)
-        # A child can finish before a parent Stop has applied its snapshot.
-        tmux if-shell -F -t "$TMUX_PANE" "#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:$live_foreground,$old_foreground},#{!:#{m:*:$value:*,#{@pitwall_claude_finished}}}}}" \
-          "set -pa -t '$TMUX_PANE' @pitwall_claude_finished ':$value:'" >/dev/null 2>&1 ;;
-    esac
+    if [ -n "$remember" ]; then
+      tmux if-shell -F -t "$TMUX_PANE" "#{&&:#{==:#{@pitwall_session},$sid},#{&&:#{==:$live_foreground,$old_foreground},#{!:#{m:*:$value:*,#{@pitwall_claude_finished}}}}}" \
+        "set -pa -t '$TMUX_PANE' @pitwall_claude_finished ':$value:'" >/dev/null 2>&1
+    fi
     [ -n "$delegated" ] || exit 0
     # Another child can publish its own completion while this snapshot is in flight.
     [ -z "$delegate_ids" ] || old_finished=$(tmux display -p -t "$TMUX_PANE" "$live_finished" 2>/dev/null)
     resolve_delegation
     [ "$current" = working ] && [ "$old_delegated" -gt 0 ] && [ "$delegated" -le "$old_delegated" ] || exit 0
+    case $old_delegate_key in
+      partial:|-) [ "$delegated" = "$old_delegated" ] && [ "$known" = "$delegated" ] || exit 0 ;;
+      partial:*) [ "$delegated" -ge "$((old_delegated - 1))" ] || exit 0 ;;
+    esac
     ;;
 esac
 if [ "$harness:$event" = claude:Stop ] && [ -z "$delegated" ] && [ "$old_delegated" -gt 0 ]; then
@@ -410,7 +422,7 @@ if [ -n "$claude_foreground" ] && { [ "$event" = UserPromptSubmit ] || [ "$curre
   foreground_generation='#{e|+|:#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0},1}'
 fi
 case $event in Stop | SubagentStop | StopFailure | Interrupt | SessionEnd) ;; *)
-  [ -z "$foreground_generation" ] && [ "$current:$stored_turn" = "$state:$next_turn" ] && [ -z "$fresh$resume_result" ] &&
+  [ "$event" != PermissionRequest ] && [ -z "$foreground_generation" ] && [ "$current:$stored_turn" = "$state:$next_turn" ] && [ -z "$fresh$resume_result" ] &&
     [ "${failed:-$old_failed}" = "$old_failed" ] && [ "${delegated:-$old_delegated}" = "$old_delegated" ] && exit 0 ;;
 esac
 
@@ -482,19 +494,25 @@ if [ "$state" = stop ]; then
   if [ -n "$viewers" ] && [ "$automanaged" != on ]; then state=idle; else state=done; fi
 fi
 
-# A later turn can ask without a tool event between the two questions.
+# Explicit requests can replace each other within a turn. A reminder cannot.
 replace_request=''
-if [ "$current:$state" = asking:asking ] && { [ -n "$fresh" ] || [ "$stored_turn" != "$next_turn" ]; }; then
+if [ "$current:$state" = asking:asking ] && { [ "$event" = PermissionRequest ] || [ -n "$fresh" ] || [ "$stored_turn" != "$next_turn" ]; }; then
   replace_request=1
 fi
 guard=''
-if [ -n "$turn$settle_working$worker$replace_request" ] || [ "$event" = Interrupt ] ||
+if [ -n "$turn$settle_working$worker" ] || [ "$state" = asking ] || [ "$event" = Interrupt ] ||
   [ "$harness:$event" = claude:Stop ] || [ "$event" = SubagentStop ]; then
   # The snapshot can change while this hook runs. Compare and write in the tmux server.
   case ${TMUX_PANE#%} in '' | *[!0-9]*) exit 0 ;; esac
   case $sid:$since:${stored_turn#[+!]}:${next_turn#[+!]} in *[!A-Za-z0-9:_.-]*) exit 0 ;; esac
   guard="#{&&:#{==:#{@pitwall_session},$sid},#{==:#{@pitwall_turn},$stored_turn}}"
-  [ -z "$replace_request" ] || guard="#{&&:$guard,#{==:#{@pitwall_state},asking}}"
+  if [ "$state" = asking ]; then
+    case $old_request:$old_foreground in *[!0-9:.-]*) exit 0 ;; esac
+    case $current in ''|idle|working|asking|done) ;; *) exit 0 ;; esac
+    guard="#{&&:$guard,#{==:#{@pitwall_state},$current}}"
+    guard="#{&&:$guard,#{==:#{?#{@pitwall_request},#{@pitwall_request},-},$old_request}}"
+    guard="#{&&:$guard,#{==:$live_foreground,$old_foreground}}"
+  fi
   if [ -n "$worker" ]; then
     owner_guard="#{&&:#{==:#{window_id},$owner_win},#{&&:#{==:#{@pitwall_harness},claude},#{?pane_dead,0,1}}}"
     guard="#{&&:$guard,#{&&:$owner_guard,#{&&:#{==:#{@pitwall_state},$current},#{==:#{@pitwall_since},$since}}}}"
@@ -513,9 +531,12 @@ if [ -n "$turn$settle_working$worker$replace_request" ] || [ "$event" = Interrup
     live_delegated='#{?#{@pitwall_delegated},#{@pitwall_delegated},0}'
     delegates_match="#{==:$live_delegated,$old_delegated}"
     if [ "$event:$current" = SubagentStop:working ]; then
-      if [ "$old_delegate_key" != - ]; then
-        guard="#{&&:$guard,#{m:*:$value:*,#{@pitwall_delegate_ids}}}"
-      fi
+      case $old_delegate_key in
+        partial:*|-)
+          case $old_delegate_key in *[!A-Za-z0-9:._-]*) exit 0 ;; esac
+          guard="#{&&:$guard,#{==:#{?#{@pitwall_delegate_ids},#{@pitwall_delegate_ids},-},$old_delegate_key}}" ;;
+        *) guard="#{&&:$guard,#{m:*:$value:*,#{@pitwall_delegate_ids}}}" ;;
+      esac
       # Two child completions can observe the same count. Accept the later decrease during this foreground generation.
       delegates_match="#{&&:#{!=:$live_delegated,0},#{!:#{m/r:^-,#{e|-|:$live_delegated,$delegated}}}}"
     elif [ -n "$delegate_ids" ]; then

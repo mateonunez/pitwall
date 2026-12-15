@@ -87,21 +87,35 @@ impl Lifecycle {
             if self.state != State::Working {
                 return Unchanged;
             }
-            if bg.delegates.iter().all(|d| !d.is_empty())
-                && !bg.delegates.is_empty()
-                && !bg.delegates.iter().any(|d| d == id)
+            if !bg.delegates.is_empty()
+                && (id.is_empty()
+                    || (bg.delegates.iter().any(|d| !d.is_empty())
+                        && !bg.delegates.iter().any(|d| d == id)))
             {
                 return Unchanged;
             }
             // A child can finish before the parent's first snapshot arrives.
-            changed = !id.is_empty() && bg.finished.insert(id.to_owned());
+            if !id.is_empty() && (bg.delegates.is_empty() || bg.delegates.iter().any(|d| d == id)) {
+                changed = bg.finished.insert(id.to_owned());
+            }
             if bg.delegates.is_empty() || tasks.is_none() {
                 return if changed { Persist } else { Unchanged };
             }
         }
         if let Some(mut snapshot) = tasks {
             snapshot.delegates.retain(|d| !bg.finished.contains(d));
-            if child.is_some() && snapshot.delegates.len() > bg.delegates.len() {
+            // An unverified child cannot retire an anonymous group. A full
+            // list of the same size can supply the missing names.
+            let previous = &bg.delegates;
+            let remaining = &snapshot.delegates;
+            if child.is_some()
+                && (remaining.len() > previous.len()
+                    || (previous.iter().all(String::is_empty)
+                        && (remaining.len() != previous.len()
+                            || remaining.iter().any(String::is_empty)))
+                    || (previous.iter().any(String::is_empty)
+                        && remaining.len() + 1 < previous.len()))
+            {
                 return if changed { Persist } else { Unchanged };
             }
             // Replaying the same watch must not extend or revive it.
