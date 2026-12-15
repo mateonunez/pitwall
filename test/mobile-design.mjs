@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  emptyLanesMessage, findLanes, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
+  emptyLanesMessage, findLanes, fitTerminalCells, keyboardIsOpen, laneContext, laneFilters, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
 } from '../mobile/design.mjs';
 
 test('web and iPhone match the shared workspace counts', () => {
@@ -39,6 +39,15 @@ for (const [mode, theme] of Object.entries(themes)) {
 test('compact button sizes preserve a separate touch target', () => {
   assert(metrics.buttonSmall < metrics.button);
   assert(metrics.button < metrics.control && metrics.control >= 44);
+});
+
+test('a rounded terminal grid settles at a fixed width and still follows real resizes', () => {
+  // WebKit measures the same font at 363 px for 49 columns and 371 px for 50.
+  assert.equal(fitTerminalCells(370.5, 371, 50), 49);
+  assert.equal(fitTerminalCells(370.5, 363, 49), 49);
+  assert.equal(fitTerminalCells(372, 363, 49), 50);
+  assert.equal(fitTerminalCells(740, 363, 49), 99);
+  assert.equal(fitTerminalCells(300, 525, 35), 20);
 });
 
 test('terminal keyboard mode distinguishes the keyboard from browser chrome and pinch zoom', () => {

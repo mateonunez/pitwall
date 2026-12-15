@@ -13,6 +13,13 @@ export function keyboardIsOpen(layoutHeight, visibleHeight, scale) {
   return scale === 1 && layoutHeight - visibleHeight >= 120;
 }
 
+export function fitTerminalCells(available, measured, cells) {
+  const cell = measured / cells;
+  const fit = Math.floor(available / cell);
+  // xterm rounds the entire grid to pixels. Leave a pixel of slack before growing by one cell.
+  return fit === cells + 1 && available - fit * cell < 1 ? cells : fit;
+}
+
 const common = {
   brand: '#f59e0b',
   terminalBg: '#0c0c0c',

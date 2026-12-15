@@ -1,3 +1,4 @@
+import { fitTerminalCells } from './design.mjs';
 import { createDraftStore } from './drafts.mjs';
 import { laneAction } from './controls.js';
 
@@ -219,8 +220,8 @@ export async function startControl(lane, { report, unavailable, focusInput }) {
       const width = viewer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const height = viewer.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       if (width <= 0 || height <= 0) return;
-      const cols = Math.max(24, Math.min(180, Math.floor(width / (grid.width / terminal.cols))));
-      const rows = Math.max(8, Math.min(64, Math.floor(height / (grid.height / terminal.rows))));
+      const cols = Math.max(24, Math.min(180, fitTerminalCells(width, grid.width, terminal.cols)));
+      const rows = Math.max(8, Math.min(64, fitTerminalCells(height, grid.height, terminal.rows)));
       if (cols === frame.cols && rows === frame.rows) return;
       const size = `${cols}x${rows}`;
       if (current.lastSize === size) return;
