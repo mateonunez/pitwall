@@ -134,6 +134,23 @@ recover StopFailure '{"session_id":"recover-old","error":"rate_limit"}'
 eq "a replacement session ignores old terminal events and monitor writes" "$($T display -p -t "$REC" '#{@pitwall_session} #{@pitwall_state} #{?#{@pitwall_monitors},watching,quiet} #{?#{@pitwall_failed},failed,ok}')" 'recover-new working quiet ok'
 recover SessionEnd '{"session_id":"recover-new","reason":"clear"}'
 recover SessionStart '{"session_id":"recover-old"}'
+# A new prompt can arrive during an idle hint or failure without changing the
+# Working label or the second stored in @pitwall_since.
+for delayed in Notification StopFailure; do
+  recover UserPromptSubmit '{"session_id":"recover-old"}'
+  rm -f "$XDG_CONFIG_HOME/stop-barrier/ready" "$XDG_CONFIG_HOME/stop-barrier/release"
+  STOP_TMUX=$(command -v tmux) STOP_GATE="$XDG_CONFIG_HOME/stop-barrier" PATH="$XDG_CONFIG_HOME/stop-barrier:$PATH" \
+    recover "$delayed" '{"session_id":"recover-old","notification_type":"idle_prompt"}' &
+  slow_end=$!
+  i=0
+  while [ ! -e "$XDG_CONFIG_HOME/stop-barrier/ready" ] && [ "$i" -lt 100 ]; do sleep .02; i=$((i + 1)); done
+  eq "$delayed reached the old turn's write barrier" "$(test -e "$XDG_CONFIG_HOME/stop-barrier/ready" && echo ready)" ready
+  recover UserPromptSubmit '{"session_id":"recover-old"}'
+  : >"$XDG_CONFIG_HOME/stop-barrier/release"
+  wait "$slow_end"
+  eq "a delayed $delayed cannot settle a new working turn" "$(state "$REC")" working
+done
+
 recover UserPromptSubmit '{"session_id":"recover-old"}'
 recover Stop '{"session_id":"recover-old", "background_tasks": [ {"type":"subagent","status":"running"} ]}'
 eq "a running subagent keeps its tab working with formatted JSON" "$(state "$REC")" working

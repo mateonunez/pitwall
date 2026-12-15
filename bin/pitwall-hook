@@ -221,7 +221,7 @@ pane_info() {
   resume_field=''
   [ "$event" != SessionStart ] || resume_field="$TAB#{?#{@pitwall_resume_pending},#{@pitwall_resume_pending},-}"
   [ -z "$worker" ] || resume_field="$TAB-$TAB#{?#{@pitwall_claude_job},#{@pitwall_claude_job},-}"
-  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{==:#{@pitwall-urgent-after},},600,#{@pitwall-urgent-after}}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_monitor_key},#{@pitwall_monitor_key},-}$TAB#{?#{@pitwall_monitor_until},#{@pitwall_monitor_until},0}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{?#{@pitwall_monitor_tasks},#{@pitwall_monitor_tasks},-}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}$TAB#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-}$TAB#{?#{@pitwall_reviewed},1,0}$resume_field" 2>/dev/null) || return 1
+  info=$(tmux display -p -t "$TMUX_PANE" "#{?#{@pitwall_state},#{@pitwall_state},-}$TAB#{?#{@pitwall_session},#{@pitwall_session},-}$TAB#{window_id}$TAB#{?window_name,#{window_name},-}$TAB#{window_panes}$TAB#{pane_index}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_origin},#{session_name}}$TAB#{?#{@pitwall_managed_origin},#{@pitwall_managed_index},#{window_index}}$TAB#{pid}$TAB#{?#{@pitwall-toast},#{@pitwall-toast},-}$TAB#{?#{@pitwall_quota_at},#{@pitwall_quota_at},0}$TAB#{?#{==:#{@pitwall-urgent-after},},600,#{@pitwall-urgent-after}}$TAB#{?#{@pitwall_since},#{@pitwall_since},0}$TAB#{?pane_current_path,#{pane_current_path},-}$TAB#{?#{@pitwall_turn},#{@pitwall_turn},-}$TAB#{?#{@pitwall_monitors},#{@pitwall_monitors},0}$TAB#{?#{@pitwall_monitor_key},#{@pitwall_monitor_key},-}$TAB#{?#{@pitwall_monitor_until},#{@pitwall_monitor_until},0}$TAB#{?#{@pitwall_shell_monitors},#{@pitwall_shell_monitors},0}$TAB#{?#{@pitwall_monitor_tasks},#{@pitwall_monitor_tasks},-}$TAB#{?#{@pitwall_failed},1,0}$TAB#{?#{@pitwall_delegated},#{@pitwall_delegated},0}$TAB#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}$TAB#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}$TAB#{?#{==:#{@pitwall_automanaged},on},on,off}$TAB#{?#{@pitwall_monitor_source},#{@pitwall_monitor_source},-}$TAB#{?#{@pitwall_reviewed},1,0}$TAB#{?#{@pitwall_delegate_ids},#{@pitwall_delegate_ids},-}$resume_field" 2>/dev/null) || return 1
   case $info in *"$TAB@"*) ;; *) return 1 ;; esac # tmux 3.7 prints empty fields, and exits 0, for a pane that is gone
 }
 resolved_pane='' worker=''
@@ -250,7 +250,7 @@ else
   TMUX_PANE=$(resolve) && pane_info || exit 0
   resolved_pane=1
 fi
-IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_watch_key old_watch_until old_watch_shell old_watch_tasks old_failed old_delegated old_foreground old_finished automanaged old_watch_source was_read resume_pending active_job <<EOF
+IFS=$TAB read -r current stored win wname panes pidx sname widx server toast quota_at urgent_after since pane_cwd stored_turn old_monitors old_watch_key old_watch_until old_watch_shell old_watch_tasks old_failed old_delegated old_foreground old_finished automanaged old_watch_source was_read old_delegate_key resume_pending active_job <<EOF
 $info
 EOF
 [ "$harness" = hermes ] && [ -n "$resolved_pane" ] && [ -z "$hermes_cwd" ] && [ "$pane_cwd" != - ] && CWD=$pane_cwd
@@ -281,10 +281,18 @@ fi
 live_foreground='#{?#{@pitwall_claude_foreground},#{@pitwall_claude_foreground},0}'
 live_finished='#{?#{@pitwall_claude_finished},#{@pitwall_claude_finished},-}'
 [ "${PITWALL_CLAUDE_EXPECT_FOREGROUND:-$old_foreground}" = "$old_foreground" ] || exit 0
+delegate_key=''
 resolve_delegation() {
+  [ -n "$delegated" ] || return 0
+  # Only a complete set of validated IDs can disambiguate equally sized groups.
+  delegate_key=: known=0
   for child in $delegate_ids; do
-    case $old_finished in *":$child:"*) delegated=$((delegated - 1)) ;; esac
+    case $old_finished in
+      *":$child:"*) delegated=$((delegated - 1)) ;;
+      *) delegate_key="$delegate_key$child:"; known=$((known + 1)) ;;
+    esac
   done
+  if [ "$known" = 0 ] || [ "$known" != "$delegated" ]; then delegate_key=-; fi
   [ -z "$delegated" ] || [ "$delegated" -eq 0 ] || state=working
 }
 case $harness:$event in
@@ -294,6 +302,12 @@ case $harness:$event in
   claude:SubagentStop)
     [ -n "$sid" ] && [ "$sid" = "$stored" ] && [ "$current" != gone ] || exit 0
     json_field agent_id
+    # A previous turn's child cannot settle this turn or replace its watches.
+    # Before the parent snapshot arrives, still remember early completions.
+    if [ "$old_delegated" -gt 0 ] && [ "$old_delegate_key" != - ]; then
+      case $value in '' | *[!A-Za-z0-9._-]*) exit 0 ;; esac
+      case $old_delegate_key in *":$value:"*) ;; *) exit 0 ;; esac
+    fi
     case $value in
       '' | *[!A-Za-z0-9._-]*) ;;
       *)
@@ -305,13 +319,7 @@ case $harness:$event in
     # Another child can publish its own completion while this snapshot is in flight.
     [ -z "$delegate_ids" ] || old_finished=$(tmux display -p -t "$TMUX_PANE" "$live_finished" 2>/dev/null)
     resolve_delegation
-    case $current in
-      asking | gone) exit 0 ;;
-      working)
-        [ "$old_delegated" -gt 0 ] && [ "$delegated" -le "$old_delegated" ] || exit 0 ;;
-      done | idle) [ "$delegated" = 0 ] || exit 0; state=$current ;;
-      *) exit 0 ;;
-    esac
+    [ "$current" = working ] && [ "$old_delegated" -gt 0 ] && [ "$delegated" -le "$old_delegated" ] || exit 0
     ;;
 esac
 if [ "$harness:$event" = claude:Stop ] && [ -z "$delegated" ] && [ "$old_delegated" -gt 0 ]; then
@@ -427,7 +435,7 @@ forget() { rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/pitwall/lanes/$sid" 2>/d
 monitor_exit=''
 if [ -n "$fresh" ]; then
   [ "$old_monitors" = 0 ] || monitor_exit=session
-  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -pu -t "$TMUX_PANE" @pitwall_resumed_session ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_key ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_until ';' set -pu -t "$TMUX_PANE" @pitwall_shell_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_source ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_tasks ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
+  tmux set -p -t "$TMUX_PANE" @pitwall_session "$sid" ';' set -pu -t "$TMUX_PANE" @pitwall_resumed_session ';' set -p -t "$TMUX_PANE" @pitwall_transcript "$(json transcript_path)" ';' set -p -t "$TMUX_PANE" @pitwall_turn "$next_turn" ';' set -pu -t "$TMUX_PANE" @pitwall_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_key ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_until ';' set -pu -t "$TMUX_PANE" @pitwall_shell_monitors ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_source ';' set -pu -t "$TMUX_PANE" @pitwall_monitor_tasks ';' set -pu -t "$TMUX_PANE" @pitwall_failed ';' set -pu -t "$TMUX_PANE" @pitwall_delegated ';' set -pu -t "$TMUX_PANE" @pitwall_delegate_ids ';' set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_reviewed >/dev/null 2>&1
   stored_turn=$next_turn
   old_monitors=0 old_watch_key=- old_watch_until=0 old_watch_shell=0 old_watch_tasks=- old_watch_source=- old_failed=0 old_delegated=0
   record
@@ -494,12 +502,20 @@ if [ -n "$turn$settle_working$worker$replace_request" ] || [ "$event" = Interrup
   fi
   if [ -n "$settle_working" ]; then
     guard="#{&&:$guard,#{&&:#{==:#{@pitwall_state},working},#{==:#{@pitwall_since},$since}}}"
+    # Working can span consecutive prompts without a new state timestamp.
+    if [ "$harness" = claude ]; then
+      guard="#{&&:$guard,#{==:$live_foreground,$old_foreground}}"
+      [ "$event" != Notification ] || guard="#{&&:$guard,#{!:#{@pitwall_delegated}}}"
+    fi
     [ "$event" != TitleRest ] || guard="#{&&:$guard,#{E:@pitwall-codex-title-rest}}"
   fi
   case $harness:$event in claude:Stop | claude:SubagentStop)
     live_delegated='#{?#{@pitwall_delegated},#{@pitwall_delegated},0}'
     delegates_match="#{==:$live_delegated,$old_delegated}"
     if [ "$event:$current" = SubagentStop:working ]; then
+      if [ "$old_delegate_key" != - ]; then
+        guard="#{&&:$guard,#{m:*:$value:*,#{@pitwall_delegate_ids}}}"
+      fi
       # Two child completions can observe the same count. Accept the later decrease during this foreground generation.
       delegates_match="#{&&:#{!=:$live_delegated,0},#{!:#{m/r:^-,#{e|-|:$live_delegated,$delegated}}}}"
     elif [ -n "$delegate_ids" ]; then
@@ -558,12 +574,15 @@ fi
 if [ -n "$guard" ]; then
   if [ -n "$worker" ]; then
     activity="set -p -t $TMUX_PANE @pitwall_claude_job '$worker'; "
-    [ -z "$foreground_generation" ] || activity="${activity}set -pF -t $TMUX_PANE @pitwall_claude_foreground '$foreground_generation'; set -pu -t $TMUX_PANE @pitwall_claude_finished; "
+    [ -z "$foreground_generation" ] || activity="${activity}set -pF -t $TMUX_PANE @pitwall_claude_foreground '$foreground_generation'; set -pu -t $TMUX_PANE @pitwall_claude_finished; set -pu -t $TMUX_PANE @pitwall_delegate_ids; "
   fi
   [ -z "$review_generation" ] || activity="${activity}set -pF -t $TMUX_PANE @pitwall_review_generation '$review_generation'; set -p -t $TMUX_PANE @pitwall_result_since $now; set -pF -t $TMUX_PANE @pitwall_result_session '#{@pitwall_session}'; set -p -t $TMUX_PANE @pitwall_result_outcome $result_outcome; set -pu -t $TMUX_PANE @pitwall_result_reviewed; "
   [ -z "$monitor_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitors $monitors; "
   [ -z "$watch_updated" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_monitor_key $watch_key; set -p -t $TMUX_PANE @pitwall_monitor_until $watch_until; set -p -t $TMUX_PANE @pitwall_shell_monitors $watch_shell; set -p -t $TMUX_PANE @pitwall_monitor_tasks $watch_tasks; set -p -t $TMUX_PANE @pitwall_monitor_source $watch_source; "
   [ -z "$failure_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_failed $failed; "
+  if [ -n "$delegate_key" ] && [ "$delegate_key" != "$old_delegate_key" ]; then
+    activity="${activity}set -p -t $TMUX_PANE @pitwall_delegate_ids '$delegate_key'; "
+  fi
   [ -z "$delegated_changed" ] || activity="${activity}set -p -t $TMUX_PANE @pitwall_delegated $delegated; "
 fi
 
@@ -609,7 +628,7 @@ fi
 if [ -z "$guard" ] && [ -n "$foreground_generation" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'
   set -- "$@" set -pF -t "$TMUX_PANE" @pitwall_claude_foreground "$foreground_generation" ';' \
-    set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_claude_job
+    set -pu -t "$TMUX_PANE" @pitwall_claude_finished ';' set -pu -t "$TMUX_PANE" @pitwall_delegate_ids ';' set -pu -t "$TMUX_PANE" @pitwall_claude_job
 fi
 if [ -z "$guard" ] && [ -n "$monitor_changed" ]; then
   [ "$#" -eq 0 ] || set -- "$@" ';'

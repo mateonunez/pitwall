@@ -2,6 +2,9 @@
 //! event time and ordering evidence, and own all persistence and terminal I/O.
 #![forbid(unsafe_code)]
 
+mod background;
+pub use background::{TaskSnapshot, Watch};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Live,
@@ -33,7 +36,8 @@ pub enum Event {
     Tool,
     Permission,
     Stop,
-    Failure,
+    Failure(u64),
+    IdleHint(u64),
     Interrupt,
 }
 
@@ -58,6 +62,7 @@ pub enum Rejection {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Lifecycle {
+    background: background::Background,
     session: String,
     state: State,
     since: u64,
@@ -73,6 +78,7 @@ pub struct Lifecycle {
 impl Lifecycle {
     pub fn new(session: String, now: u64) -> Self {
         Self {
+            background: Default::default(),
             session,
             state: State::Live,
             since: now,
@@ -123,6 +129,7 @@ impl Lifecycle {
 
     /// Only the owner can declare a terminal gone. A delayed hook cannot reopen it.
     pub fn exit(&mut self, now: u64) {
+        self.background = Default::default();
         self.set_state(State::Gone, now);
     }
 
@@ -145,6 +152,7 @@ impl Lifecycle {
         }
         if event == Bind {
             if self.session != session {
+                self.background.rebind();
                 self.result = None;
                 self.result_failed = false;
                 self.reviewed_at = None;
@@ -178,11 +186,19 @@ impl Lifecycle {
         }
         let had_request = self.request.is_some();
         match event {
-            Prompt => self.set_state(Working, now),
-            ToolStart | Tool if new_turn || self.state == Asking => self.set_state(Working, now),
-            ToolStart if turn.is_empty() && self.turn.is_empty() && self.state != Working => {
+            Prompt => {
+                self.background.begin();
                 self.set_state(Working, now);
             }
+            ToolStart
+                if turn.is_empty()
+                    && self.turn.is_empty()
+                    && (self.state != Working || self.delegated() > 0) =>
+            {
+                self.background.begin();
+                self.set_state(Working, now);
+            }
+            ToolStart | Tool if new_turn || self.state == Asking => self.set_state(Working, now),
             Permission => {
                 // With no stable upstream request ID, a second permission
                 // could be a different question. Never reuse input authority.
@@ -195,9 +211,14 @@ impl Lifecycle {
             }
             // A failure is a terminal observation of running work. A delayed
             // failure must not discard a question awaiting a decision.
-            Failure if self.state != Working => return Unchanged,
-            Stop | Failure if matches!(self.state, Working | Asking) => {
-                self.result_failed = event == Failure;
+            Failure(generation) | IdleHint(generation)
+                if self.state != Working || generation != self.foreground() =>
+            {
+                return Unchanged
+            }
+            Stop | IdleHint(_) if self.delegated() > 0 => return Unchanged,
+            Stop | Failure(_) | IdleHint(_) if matches!(self.state, Working | Asking) => {
+                self.result_failed = matches!(event, Failure(_));
                 self.set_state(Done, now);
                 self.revision += 1;
                 self.result = Some(format!("{}:{}", self.since, self.revision));
@@ -277,7 +298,10 @@ mod tests {
     fn a_failure_belongs_to_the_result_until_it_is_replaced() {
         let mut lane = Lifecycle::new("a".into(), 0);
         assert_eq!(lane.apply(Prompt, "a", "", None, 1), Persist);
-        assert_eq!(lane.apply(Failure, "a", "", None, 2), Persist);
+        assert_eq!(
+            lane.apply(Failure(lane.foreground()), "a", "", None, 2),
+            Persist
+        );
         assert_eq!(lane.apply(Stop, "a", "", None, 3), Unchanged);
         assert!(lane.unread() && lane.result_failed());
         assert_eq!(lane.apply(Prompt, "a", "", None, 4), Persist);

@@ -52,6 +52,28 @@ def step(event, expected, turn="", session="fixture"):
     return dict(event=event, session=session, turn=turn), expected
 
 
+def snapshot(expected, delegates=(), monitors=(), waits=0, child=None):
+    item, state = step("SubagentStop" if child else "Stop", expected)
+    item.update(tasks=dict(delegates=delegates, monitors=monitors, waits=waits), child=child)
+    return item, state
+
+
+def hook_payload(item):
+    payload = dict(session_id=item["session"], turn_id=item["turn"])
+    if item["event"] == "Notification":
+        payload["notification_type"] = "idle_prompt"
+    if item.get("child"):
+        payload["agent_id"] = item["child"]
+    if tasks := item.get("tasks"):
+        payload["background_tasks"] = [
+            *[dict(type="subagent", status="running", id=d) for d in tasks["delegates"]],
+            *[dict(type="monitor", status="running", id=m) for m in tasks["monitors"]],
+            *[dict(type="shell", status="running", command="gh run watch 123", id=f"s{i}")
+              for i in range(tasks["waits"])],
+        ]
+    return payload
+
+
 def traces():
     bind = step("SessionStart", "idle")
     prompt = step("UserPromptSubmit", "working")
@@ -76,6 +98,26 @@ def traces():
     yield "claude", "failure", [
         bind, prompt, ask, step("StopFailure", "asking"), tool, step("StopFailure", "done"),
         stop, step("Read", "idle"), step("Stop", "idle"), step("PreToolUse", "working"), stop,
+    ]
+    yield "claude", "delegated", [
+        bind, prompt, snapshot("working", ["a", "b"]), step("Notification", "working"),
+        step("Stop", "working"), snapshot("working", ["b"], child="a"),
+        snapshot("done", ["a", "b"], ["watch"], child="b"),
+        snapshot("done", child="a"), step("Read", "idle"), snapshot("idle"),
+    ]
+    yield "claude", "overlapping-turns", [
+        bind, prompt, snapshot("working", ["old"]), prompt, snapshot("working", ["new"], ["watch"]),
+        snapshot("working", child="old"), snapshot("done", child="new"),
+    ]
+    yield "claude", "early-child", [
+        bind, prompt, snapshot("working", child="early"), snapshot("done", ["early"]),
+        prompt, snapshot("working", ["early"]), snapshot("done", child="early"),
+    ]
+    yield "claude", "watch-deadline", [
+        bind, prompt, snapshot("done", monitors=["watch"], waits=1), step("Expire", "done"),
+        snapshot("done", monitors=["watch"], waits=1), step("Read", "idle"),
+        snapshot("idle", monitors=["next"]), prompt, ask, step("Notification", "asking"),
+        tool, snapshot("done"),
     ]
     yield "claude", "parked-worker", [bind, prompt, ask, tool, stop, prompt, stop]
     yield "hermes", "gateway", [bind, prompt, ask, tool, stop]
@@ -135,7 +177,7 @@ def compare(directory):
             assert len(rust) == len(inputs)
             observed = []
             for index, item in enumerate(inputs):
-                payload = dict(session_id=item["session"], turn_id=item["turn"])
+                payload = hook_payload(item)
                 hook_env = dict(env, TMUX_PANE=pane)
                 if index and name in ("parked-worker", "gateway"):
                     hook_env["TMUX_PANE"] = ""
@@ -149,7 +191,12 @@ def compare(directory):
                     hook_env = counted
                     tmux("set", "-pt", pane, "@pitwall_urgent", "1", ";", "set", "-pt", pane, "@pitwall_question", "old",
                          ";", "set", "-pt", pane, "@pitwall_choices", "old")
-                if item["event"] == "Read":
+                if item["event"] == "Expire":
+                    # Move only the test pane's deadline into the past.
+                    tmux("set", "-pt", pane, "@pitwall_monitor_until", "1")
+                    subprocess.run([ROOT / "bin/pitwall", "_expire-monitor", pane, item["session"], "1"],
+                                   env=env, check=True, timeout=5)
+                elif item["event"] == "Read":
                     window = tmux("display", "-pt", pane, "#{window_id}")
                     subprocess.run([ROOT / "bin/pitwall", "seen", window], env=env, check=True, timeout=5)
                 else:
@@ -173,9 +220,10 @@ def compare(directory):
                     assert 0 < len(calls.read_text().splitlines()) <= 2, calls.read_text()
                 fields = tmux("display", "-p", "-t", pane,
                               "#{@pitwall_state}|#{@pitwall_session}|#{@pitwall_request}|#{@pitwall_review_generation}|"
-                              "#{@pitwall_result_outcome}|#{@pitwall_failed}")
-                state, session, request, result, outcome, failed = fields.split("|")
+                              "#{@pitwall_result_outcome}|#{@pitwall_failed}|#{@pitwall_delegated}|#{@pitwall_monitors}")
+                state, session, request, result, outcome, failed, delegates, monitors = fields.split("|")
                 observed.append(dict(state=state, session=session, unread=state == "done",
+                                     delegates=int(delegates or 0), monitors=int(monitors or 0),
                                      result_failed=outcome == "failed", unread_failure=state == "done" and failed == "1",
                                      request=request if state == "asking" else None, result=result))
             tmux("kill-window", "-t", pane)

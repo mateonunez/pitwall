@@ -10,7 +10,7 @@ The normal installation still uses tmux. The opt-in Codex PTY host uses [pitwall
 
 | Area | What works today | What still needs to pass |
 | --- | --- | --- |
-| Agent state | Codex turn replay runs through the tmux hook, the Rust core and a running PTY. Offline replay also checks a parked Claude worker, failure outcomes, Hermes gateway events and replacement approvals. tmux still resolves workers and gateways. | Cover delegated work, watch expiry, missed events and identity changes under concurrent updates. Preserve title-only attention without granting approval rights. |
+| Agent state | Codex turn replay runs through the tmux hook, the Rust core and a running PTY. Offline replay also checks a parked Claude worker, failure outcomes, Hermes gateway events and replacement approvals. tmux still resolves workers and gateways. | Check missed events, partial identity and concurrent updates across clients. Preserve title-only attention without granting approval rights. |
 | Discovery | `pitwall sessions` reads tmux and configured native sources. Desktop presence and the read-only App Server pilot have separate evidence. | Reconcile observations only on verified agent and conversation identity. A folder match alone cannot authorize control. |
 | Web and iPhone | Scoped workspace and terminal views, filters, Review, launch, saved agents and source health. The native iPhone client opens the web terminal. | Device acceptance after backgrounding, a source outage and a reconnect. Revalidate alerts and project boundaries. |
 | CLI, dashboard and Island | `ls`, the dashboard and live Island lanes use tmux. Island can also load the shared recovery archive. | Show native observations where supported. Keep tmux-only navigation and actions tied to tmux. Check selections, shortcuts and linked panes. |
@@ -27,23 +27,28 @@ Keep one draft PR. Each row is a separately testable increment. Record local ver
 | 1. Baseline | In place for the existing tmux suite | Run the isolated integration suite, capture regressions, keep the old install usable, and record coverage gaps above. |
 | 2. Extract lifecycle | Local PTY integrated | Rust tests pass without tmux. Replaying the same 17 events through both adapters agrees on state. Test result identity, unread, review and request ownership independently. |
 | 3. Share views | CLI and web terminal reader integrated locally | Lose each source in turn. Keep healthy scoped observations, surface availability and reject stale actions. Then compare state, counts and review on dashboard, Island and iPhone. |
-| 4. Move tmux decisions | Offline comparison in place | Extend the replay to delegated work and monitors. Compare effective states and counts on all clients. Select an integration that keeps one writer, the hook budget and the existing POSIX fallback. |
+| 4. Move tmux decisions | Offline replay includes delegated work and watch expiry | Verify unordered permissions and missing child IDs. Compare effective states and counts on all clients. Select an integration that keeps one writer, the hook budget and the existing POSIX fallback. |
 | 5. Unify actions and recovery | Partial archive and input guards | Test each capability against exact runtime, conversation and request or result. Restore after an isolated server or host exit. Keep legacy saved data readable by the previous version. |
 | 6. Qualify rollout | Pending | Exercise tmux only, PTY only and mixed setups on macOS and Linux where supported. Verify physical iPhone and Island, cold start, idle cost, packaging, downgrade and synthetic screenshots. Record the decision on defaults before release. |
 
 ## Comparing lifecycle decisions
 
-The [replay](../test/shadow.py) sends synthetic events to the POSIX hook in a private tmux server. A [Rust example](../runtime/pty/examples/shadow.rs) independently processes the same facts in memory. It has no access to the server through the test environment. The test compares the expected state, conversation, unread flag, failure outcome and changes of request and result identity after each event. Local clocks and process IDs can differ, so the first distinct identity on each side is 1, the next is 2, and so on.
+The [replay](../test/shadow.py) sends synthetic events to the POSIX hook in a private tmux server. A [Rust example](../runtime/pty/examples/shadow.rs) independently processes the same facts in memory. It has no access to the server through the test environment. The test compares the expected state, conversation, unread flag, failure outcome, active delegate count, monitor count and changes of request and result identity after each event. Local clocks and process IDs can differ, so the first distinct identity on each side is 1, the next is 2, and so on.
 
-The current set covers 115 observations in 15 traces. A worker fixture gives tmux a background job with no pane hint and gives Rust its expected interactive owner. The recovery record must still belong to that owner. The Hermes fixture uses its existing binding without a pane hint. These cases check routing in tmux and lifecycle after resolution in Rust. Only Codex runs in the local PTY pilot.
+The current set covers 151 observations in 19 traces. A worker fixture gives tmux a background job with no pane hint and gives Rust its expected interactive owner. The recovery record must still belong to that owner. The Hermes fixture uses its existing binding without a pane hint. These cases check routing in tmux and lifecycle after resolution in Rust. Only Codex runs in the local PTY pilot.
 
 | Regression | Check |
 | --- | --- |
+| A late child closed a newer group of the same size. | Start a new foreground turn and change the delegate ID. The old child cannot complete it or clear the current watch. |
+| An idle hint or failure overtook the next prompt. | Pause each hook before its write. Advance the foreground generation without changing the state label. Both delayed writes must be rejected. |
+| A passive monitor can coexist with an unread result. | Complete the last delegate, expire a native monitor and replay its snapshot. A shell wait survives and reading the result preserves its watch. |
 | A second SessionStart reset a live lane to Idle. | Working, Asking and an unread result survive a repeat binding. A pending restore has its own confirmation path. |
 | A newer turn inherited the old question. | Replace the approval while still Asking. Clear the old question, choices and urgency. Reject the old answer even with the current timestamp. Both HTTP terminals reject stale input with 409. |
 | The PTY missed a tool start before the first prompt. | An unkeyed PreToolUse starts work on a bound session without a known turn. A late tool finish cannot reopen that PTY result. |
 | A second Stop recreated an acknowledged result or hid a failure. | Run `pitwall seen`, repeat Stop without a turn ID and check the same result stays read. A new prompt can complete normally. A repeated Stop preserves the failure badge while unread. |
 | Disabling urgency still armed a timer. | Check that zero suppresses escalation and the new question is still captured. |
+
+The [background rules](../runtime/core/src/background.rs) take normalized observations from an adapter. Read the foreground generation before collecting a snapshot, then submit it with the session ID. An absent task list keeps the last known delegates. An explicit empty list clears them. The adapter supplies a stable source and monitor key and a deadline. An identical snapshot cannot extend the watch.
 
 The replay measures raw hook state without attached viewers. Title hints, viewer-based acknowledgements and delayed callbacks have separate tmux tests. A repeated permission within an unordered turn is still ambiguous. The PTY revokes input on each permission while tmux preserves the request on repeated waiting notifications. Do not promote the common writer until identity and ordering rules cover those cases.
 
