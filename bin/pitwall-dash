@@ -639,11 +639,17 @@ ctrl_key() { # ctrl_key <action ref> → $ck, the letter after ctrl, or ''
 
 ctrl_act() { # ctrl_act <letter>: on the lane (or a plugin's row) under the cursor, else the first one listed
   local i='' st='' p code v binding bindings
-  if [ "$mode:${I_kind[cur]-}" = browse:bookmark ]; then
-    target=${I_ref[cur]} bookmark_revision=${S_record[${I_key[cur]}]}
-    case $1 in
-      r) ask "rename $target to" '' bookmark-rename ;;
-      x) target_label="delete bookmark $target" mode=confirm prompt_do=bookmark-delete dirty=1 ;;
+  if [ "$mode" = browse ] && [ "$view" = restore ]; then
+    case ${I_kind[cur]-}:$1 in
+      bookmark:r | bookmark:x | saved:r | saved:x) ;;
+      *) return ;;
+    esac
+    target=${I_ref[cur]} restore_record=${S_record[${I_key[cur]}]}
+    case ${I_kind[cur]-}:$1 in
+      bookmark:r) ask "rename $target to" '' bookmark-rename ;;
+      bookmark:x) target_label="delete bookmark $target" mode=confirm prompt_do=bookmark-delete dirty=1 ;;
+      saved:r) ask 'rename saved lane to' '' saved-rename ;;
+      saved:x) target_label="delete saved lane ${I_text[cur]}" mode=confirm prompt_do=saved-delete dirty=1 ;;
     esac
     return
   fi
@@ -1173,7 +1179,7 @@ build() {
         # shellcheck disable=SC2086 # one word per moved tab
         [ -n "$last_move" ] && matches 'undo last move back' && words $last_move && item cmd undo "Undo the last move ($nw tab$( ((nw > 1)) && echo s) back)" u
         matches 'restore saved recoverable lanes back tmux' && item cmd restore 'Find a recoverable lane' s
-        matches 'archive history saved agent session closed older reopen' && item cmd archive 'Find a saved agent' ''
+        matches 'find a saved agent archive history session closed older reopen' && item cmd archive 'Find a saved agent' ''
         matches 'browse resume manual bookmarks' && item cmd bookmarks 'Browse bookmarks' ''
         matches 'bookmark save all lanes session' && item cmd bookmark-all 'Bookmark all lanes…' ''
         item cmd newws "New workspace «${query}»" c
@@ -1918,7 +1924,7 @@ footer() {
       neighbor_view 1
       if [ "$view" = restore ]; then
         case ${I_kind[cur]-} in
-          saved) chips '⏎:review restore' "$nav_hint" "esc:$esc_does" ;;
+          saved) chips '⏎:review restore' 'ctrl-r:rename' 'ctrl-x:delete' "$nav_hint" "esc:$esc_does" ;;
           bookmark) chips '⏎:review resume' 'ctrl-r:rename' 'ctrl-x:delete' "$nav_hint" "esc:$esc_does" ;;
           *) chips "esc:$esc_does" ;;
         esac
@@ -2526,10 +2532,15 @@ pv_action_poll() {
 answer() { # ⏎ in a prompt
   local v=$query ws dir pane recipients=()
   case $prompt_do in
-    bookmark-rename)
-      if ! notice=$(PITWALL_BOOKMARK_REVISION="$bookmark_revision" "$PITWALL" bookmark rename "$target" "$v" 2>&1); then dirty=1; return; fi
-      saved_open bookmarks
-      notice="Renamed bookmark to $v."
+    bookmark-rename | saved-rename)
+      local result
+      if [ "$prompt_do" = bookmark-rename ]; then
+        result=$(PITWALL_BOOKMARK_REVISION="$restore_record" "$PITWALL" bookmark rename "$target" "$v" 2>&1) || { notice=$result dirty=1; return; }
+      else
+        result=$("$PITWALL" saved rename "$target" "$v" --record "$restore_record" 2>&1) || { notice=$result dirty=1; return; }
+      fi
+      saved_open "$saved_archive"
+      notice=$result
       return
       ;;
     bookmark-save)
@@ -2602,16 +2613,20 @@ confirmed() { # y in a confirmation
   local pane cmd dir
   case $prompt_do in
     restore) mode=browse; saved_restore "$target"; target=''; return ;;
-    bookmark-delete)
+    bookmark-delete | saved-delete)
       local result
-      result=$(PITWALL_BOOKMARK_REVISION="$bookmark_revision" "$PITWALL" bookmark delete "$target" 2>&1)
-      saved_open bookmarks
+      if [ "$prompt_do" = bookmark-delete ]; then
+        result=$(PITWALL_BOOKMARK_REVISION="$restore_record" "$PITWALL" bookmark delete "$target" 2>&1)
+      else
+        result=$("$PITWALL" forget "$target" --record "$restore_record" 2>&1)
+      fi
+      saved_open "$saved_archive"
       notice=$result
       return
       ;;
     bookmark-resume)
       if [ -z "$bookmark_job" ]; then
-        PITWALL_BOOKMARK_REVISION="$bookmark_revision" "$PITWALL" bookmark resume "$target" '' "${server/./:}" >"$TMP/bookmark-resume" 2>&1 &
+        PITWALL_BOOKMARK_REVISION="$restore_record" "$PITWALL" bookmark resume "$target" '' "${server/./:}" >"$TMP/bookmark-resume" 2>&1 &
         bookmark_job=$!
         notice="Resuming $target…"
       fi
@@ -2712,7 +2727,7 @@ enter() { # ⏎: the obvious thing for what is under the cursor
     choice) save_setting "${I_ref[cur]}" ;;
     lane) [ "$mode" = move ] || jump "${I_ref[cur]}" ;;
     bookmark)
-      target=${I_ref[cur]} bookmark_revision=${S_record[${I_key[cur]}]}; target_label="resume $target"
+      target=${I_ref[cur]} restore_record=${S_record[${I_key[cur]}]}; target_label="resume $target"
       mode=confirm prompt_do=bookmark-resume dirty=1
       ;;
     saved)
@@ -2775,7 +2790,7 @@ back() { # esc: one layer at a time
     help) mode=browse dirty=1 ;;
     confirm)
       case $prompt_do in
-        restore | bookmark-resume | bookmark-delete) mode=browse target='' dirty=1 ;;
+        restore | bookmark-resume | bookmark-delete | saved-delete) mode=browse target='' dirty=1 ;;
         *) to_browse ;;
       esac
       ;;

@@ -45,6 +45,7 @@ pitwall: see and steer coding agents from tmux
   pitwall bookmark resume NAME [--dry]  reopen saved conversations
   pitwall archive [--json | --resume <id>]     browse and resume saved lanes across terminal backends
   pitwall restore [--dry | --one <session-id>]  reopen recoverable lanes
+  pitwall saved rename ID NAME         rename an inactive tmux recovery record
   pitwall forget <id>       drop a saved lane (a session id or its first characters)
   pitwall new <name> [--agent claude|codex]   a worktree (gwm), a window there and an agent in it
   pitwall done @N           review the lane's diff (lumen), then remove its worktree if you say so
@@ -910,17 +911,21 @@ is_shell() { case $1 in zsh | -zsh | bash | -bash | fish | sh | -sh | login) ret
 
 restore_plan() (
   mode=$1 wanted=${2:-}
+  if [ -n "$bookmark" ]; then
+    PITWALL_RESTORE_PENDING=$(tmux list-panes -a -f '#{@pitwall_resume_pending}' -F '#{@pitwall_session}' 2>/dev/null || true)
+    export PITWALL_RESTORE_PENDING
+    restore_data list bookmark
+    return $?
+  fi
   server=$(server_pid)
   running=$(restore_active)
   # The archive selects a session, independent of how many sessions used the same tmux slot.
-  if [ -n "$bookmark" ]; then bookmark_rows=$(restore_data list status) || return 1; fi
-  if [ -n "$bookmark" ]; then printf '%s\n' "$bookmark_rows"
-  elif [ "$mode" = --archive ]; then restore_data list available
+  if [ "$mode" = --archive ]; then restore_data list available
   else records; fi |
-    PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" -v bookmark="${bookmark:-}" '
+    PITWALL_RESTORE_ACTIVE="$running" awk -F '\t' -v server="$server" -v mode="$mode" -v wanted="$wanted" '
     BEGIN { n = split(ENVIRON["PITWALL_RESTORE_ACTIVE"], list, "\n"); for (i = 1; i <= n; i++) active[list[i]] = 1 }
     NF >= 9 && $2 ~ /^[A-Za-z0-9:_.-]+$/ && !active[$2] &&
-      ($8 != server || mode == "--all" || mode == "--archive" || bookmark != "") && (wanted == "" || ("id:" $2) == ("id:" wanted))'
+      ($8 != server || mode == "--all" || mode == "--archive") && (wanted == "" || ("id:" $2) == ("id:" wanted))'
 )
 
 cmd_restore() (
@@ -965,8 +970,14 @@ cmd_restore() (
   same_server || return 1
   bookmark_warning=''
   if [ -n "$bookmark" ]; then
-    unavailable=$(printf '%s\n' "$plan" | awk -F '\t' '$10 == "unavailable" { n++ } END { print n+0 }')
-    [ "$unavailable" = 0 ] || bookmark_warning=" Unavailable bookmarked lanes: $unavailable."
+    [ -n "$plan" ] || { echo 'pitwall: this bookmark has no readable lane records' >&2; return 1; }
+    bookmark_warning=$(printf '%s\n' "$plan" | awk -F '\t' '
+      NF >= 10 { count[$10]++ }
+      END {
+        if (count["running"]) printf " Already open: %d.", count["running"]
+        if (count["starting"]) printf " Resume already in progress: %d.", count["starting"]
+        if (count["unavailable"]) printf " Unavailable bookmarked lanes: %d.", count["unavailable"]
+      }')
     plan=$(printf '%s\n' "$plan" | awk -F '\t' -v OFS="$TAB" '$10 == "available" { NF = 9; print }')
   fi
   # A client confirms the record it displayed. Check it under the restore lock before opening a pane.
@@ -987,7 +998,9 @@ cmd_restore() (
       echo "pitwall: this lane is no longer recoverable"; return 1
     fi
     [ "$mode" = --dry ] || feature_use restore-empty
-    printf 'pitwall: nothing to restore%s\n' "$bookmark_warning"; return
+    if [ -n "$bookmark" ]; then printf '%s\n' "${bookmark_warning# }"
+    else echo 'pitwall: nothing to restore'; fi
+    return
   fi
 
   used='' restored=0
@@ -1193,10 +1206,13 @@ cmd_expire_monitor() (
   cmd_route "${result%% *}"
 )
 
-cmd_forget() {
-  [ -n "${1:-}" ] || { echo "usage: pitwall forget <session id or its first characters>" >&2; exit 1; }
-  python3 -I "$DIR/lib/pitwall_restore.py" forget "$STATE/lanes" "$1"
-}
+manage_saved() (
+  action=$1 sid=${2:-} name=${3:-} expected=${4:-}
+  if tmux display -p '#{pid}' >/dev/null 2>&1; then route_lock || return 1; fi
+  PITWALL_RESTORE_ACTIVE="$(restore_active)" python3 -I "$DIR/lib/pitwall_restore.py" record-manage "$STATE" "$action" "$sid" "$name" "$expected" || return 1
+  notify_island
+  restore_badge || true
+)
 
 # --- worktrees ---------------------------------------------------------------------------------------------
 
@@ -1737,7 +1753,15 @@ case ${1:-} in
   _cycle) shift; cycle_workspace "$@" ;;
   _label) shift; cmd_label "$@" ;;
   quota) shift; cmd_quota "${1:-}" ;;
-  saved) cmd_saved ;;
+  saved)
+    shift
+    case "${1:-}:$#" in
+      :0) cmd_saved ;;
+      rename:3) manage_saved rename "$2" "$3" ;;
+      rename:5) [ "$4" = --record ] && [ -n "$5" ] && manage_saved rename "$2" "$3" "$5" ;;
+      *) echo 'usage: pitwall saved [rename ID NAME]' >&2; exit 1 ;;
+    esac
+    ;;
   archive) shift; exec python3 -I "$DIR/lib/pitwall_archive.py" "$@" ;;
   bookmark) shift; cmd_bookmark "$@" ;;
   restore) shift; cmd_restore "$@" ;;
@@ -1756,7 +1780,14 @@ case ${1:-} in
   mobile) shift; exec python3 -I "$DIR/lib/pitwall_mobile.py" "$@" ;;
   agents) shift; exec python3 -I "$DIR/lib/pitwall_launch.py" "$@" ;;
   _project-roots) up_projects ;;
-  forget) shift; cmd_forget "${1:-}" ;;
+  forget)
+    shift
+    case $# in
+      1) manage_saved delete "$1" ;;
+      3) [ "$2" = --record ] && [ -n "$3" ] && manage_saved delete "$1" '' "$3" ;;
+      *) echo 'usage: pitwall forget ID' >&2; exit 1 ;;
+    esac
+    ;;
   new) shift; cmd_new "$@" ;;
   done) shift; cmd_done "$@" ;;
   _done) shift; cmd__done "$@" ;;

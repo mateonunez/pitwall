@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         store = root / "state/pitwall/bookmarks"
         assert (store / "one/first").stat().st_mode & 0o077 == 0
         assert sorted(file.name for file in (store / "all").iterdir()) == ["first", "second"]
-        assert "nothing to restore" in pitwall("bookmark", "resume", "all", "--dry").stdout
+        assert "Already open: 2." in pitwall("bookmark", "resume", "all", "--dry").stdout
 
         lanes = store.parent / "lanes"
         lanes.mkdir(exist_ok=True)
@@ -72,6 +72,11 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
             (lanes / sid).write_text("\t".join(fields) + "\n")
         for ambiguous in ("lega", "*", "../bookmarks/all/first"):
             assert pitwall("forget", ambiguous, check=False).returncode, ambiguous
+        selected = next(line for line in pitwall("restore", "--list", "--all").stdout.splitlines()
+                        if line.split("\t")[1] == "legacy")
+        pitwall("saved", "rename", "legacy", "next name", "--record", selected)
+        assert (lanes / "legacy").read_text().split("\t")[5] == "next name"
+        assert pitwall("forget", "legacy", "--record", selected, check=False).returncode
         pitwall("forget", "legacy")
         pitwall("forget", "legacy-2")
         assert (lanes / "legacy-3").exists() and not (lanes / "legacy").exists()
@@ -156,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         screen_contains("yes, resume all-from-dashboard")
         tmux("send-keys", "-t", "dashboard", "Escape")
         screen_contains("review resume")
-        assert "nothing to restore" in pitwall("bookmark", "resume", "all-from-dashboard", "--dry").stdout
+        assert "Already open: 3." in pitwall("bookmark", "resume", "all-from-dashboard", "--dry").stdout
 
         record = store / "one/first"
         fields = record.read_text().rstrip("\n").split("\t")
@@ -164,7 +169,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         record.write_text("\t".join(fields) + "\n")
         tmux("set", "-p", "-t", panes[0], "@pitwall_state", "gone")
         tmux("set", "-p", "-t", panes[0], "@pitwall_resume_pending", "codex:9999999999")
-        assert "nothing to restore" in pitwall("bookmark", "resume", "one", "--dry").stdout
+        assert "Resume already in progress: 1." in pitwall("bookmark", "resume", "one", "--dry").stdout
         tmux("set", "-pu", "-t", panes[0], "@pitwall_resume_pending")
         tmux("kill-pane", "-t", panes[1])
         tmux("kill-pane", "-t", missing)
@@ -185,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
                        input=json.dumps({"session_id": "first", "cwd": directory}), text=True,
                        env=dict(env, TMUX_PANE=panes[0]), timeout=5, check=True)
         assert tmux("display-message", "-p", "-t", resumed, "#{@pitwall_resumed_session}") == "first"
-        assert "nothing to restore" in pitwall("bookmark", "resume", "all", "--dry").stdout
+        assert "Already open: 1. Resume already in progress: 1." in pitwall("bookmark", "resume", "all", "--dry").stdout
         assert tmux("display-message", "-p", "-t", panes[0], "#{@pitwall_state}") == "gone"
         assert (store / "all/first").read_bytes() == before
         assert "keep" in tmux("list-windows", "-t", "project", "-F", "#{window_name}").splitlines()
@@ -204,6 +209,32 @@ with tempfile.TemporaryDirectory(prefix="pitwall-bookmarks-", dir="/tmp") as dir
         assert len(tmux("list-panes", "-a", "-f", "#{==:#{@pitwall_session},race}",
                         "-F", "#{pane_id}").splitlines()) == 1
 
+        assert pitwall("forget", "first", check=False).returncode
+        entry = lanes / "saved-dashboard"
+        entry.write_text(f"codex\tsaved-dashboard\t{directory}\tproject\t99\told-label\t0\t1\t{int(time.time())}\t-\n")
+        tmux("kill-session", "-t", "dashboard")
+        tmux("new-session", "-d", "-s", "dashboard", "-x", "108", "-y", "34",
+             f"export TERM=xterm-256color; exec {dashboard}")
+        screen_contains("COMMANDS")
+        tmux("send-keys", "-t", "dashboard", "-l", "find a saved agent")
+        screen_contains("Find a saved agent")
+        tmux("send-keys", "-t", "dashboard", "Enter")
+        screen_contains("SAVED AGENTS")
+        tmux("send-keys", "-t", "dashboard", "-l", "old-label")
+        screen_contains("project/old-label")
+        tmux("send-keys", "-t", "dashboard", "C-r")
+        screen_contains("rename saved lane to")
+        tmux("send-keys", "-t", "dashboard", "-l", "new-label")
+        tmux("send-keys", "-t", "dashboard", "Enter")
+        screen_contains("Renamed saved lane to new-label.")
+        assert entry.read_text().endswith("\t-\n")
+        tmux("send-keys", "-t", "dashboard", "-l", "new-label")
+        screen_contains("project/new-label")
+        tmux("send-keys", "-t", "dashboard", "C-x")
+        screen_contains("yes, delete saved lane project/new-label")
+        tmux("send-keys", "-t", "dashboard", "y")
+        screen_contains("Deleted saved lane.")
+        assert not entry.exists()
         tmux("new-session", "-d", "-s", "review", "sleep 120")
         fallback = tmux("new-session", "-dP", "-s", "pitwall-review-2", "-F", "#{session_id}", "sleep 120")
         tmux("set", "-t", fallback, "@pitwall_managed_bucket", "review")

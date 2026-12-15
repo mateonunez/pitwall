@@ -1,5 +1,6 @@
 """Validate and maintain the local lane records shared by restore and the hooks."""
 
+from contextlib import contextmanager
 import hashlib
 import os
 from fcntl import flock, LOCK_EX
@@ -103,6 +104,16 @@ def write_record(path, row):
             os.unlink(temp)
 
 
+@contextmanager
+def locked(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("the saved lane store is unavailable")
+    fd = os.open(directory / ".manage.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as lock:
+        flock(lock, LOCK_EX)
+        yield
+
+
 def save_bookmark(state, name):
     prior = {row[1]: row for _, row, _ in records(state / "lanes")}
     selected = {}
@@ -121,14 +132,15 @@ def save_bookmark(state, name):
     root = state / "bookmarks"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     destination = root / name
-    if destination.exists() or destination.is_symlink():
-        raise ValueError("that bookmark already exists")
-    with tempfile.TemporaryDirectory(prefix=".bookmark-", dir=root) as staging:
-        snapshot = Path(staging) / "snapshot"
-        snapshot.mkdir(mode=0o700)
-        for sid, row in selected.items():
-            write_record(snapshot / sid, row)
-        snapshot.rename(destination)
+    with locked(root):
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("that bookmark already exists")
+        with tempfile.TemporaryDirectory(prefix=".bookmark-", dir=root) as staging:
+            snapshot = Path(staging) / "snapshot"
+            snapshot.mkdir(mode=0o700)
+            for sid, row in selected.items():
+                write_record(snapshot / sid, row)
+            snapshot.rename(destination)
     print(f"Bookmarked {len(selected)} lane(s) as {name}.")
 
 
@@ -160,17 +172,42 @@ def checkpoint(directory, active, days, now, autosave):
     print(saved, pruned)
 
 
-def forget(directory, prefix):
-    if not ID.fullmatch(prefix):
-        raise ValueError("invalid session ID")
-    matches = [path for path, _, _ in records(directory) if path.name.startswith(prefix)]
-    exact = directory / prefix
-    if exact in matches:
-        matches = [exact]
-    if len(matches) != 1:
-        raise ValueError("use a session ID or a unique prefix from pitwall saved")
-    matches[0].unlink()
-    print("forgot 1 saved lane(s)")
+def manage_record(state, action, sid, name, expected):
+    if not ID.fullmatch(sid):
+        raise ValueError("use a session ID or its first characters")
+    directory = state / "lanes"
+    active = set(os.environ.get("PITWALL_RESTORE_ACTIVE", "").splitlines())
+    with locked(directory):
+        candidates = [entry for entry in records(directory) if entry[1][1].startswith(sid)]
+        exact = [entry for entry in candidates if entry[1][1] == sid]
+        candidates = exact or candidates
+        if len(candidates) != 1:
+            problem = "no saved lane matches" if not candidates else "more than one saved lane matches, use the full session ID"
+            raise ValueError(problem)
+        path, row, info = candidates[0]
+        if row[1] in active:
+            raise ValueError("this lane is already open")
+        if expected:
+            shown = expected.split("\t")
+            # The restore picker may assign a different window index to a routed tab.
+            if len(shown) != 9 or row[:4] + row[5:9] != shown[:4] + shown[5:9] or (
+                "@" not in row[4] and row[4] != shown[4]
+            ):
+                raise ValueError("saved lane changed, refresh and try again")
+        current = path.lstat()
+        if (current.st_ino, current.st_mtime_ns) != (info.st_ino, info.st_mtime_ns):
+            raise ValueError("saved lane changed, refresh and try again")
+        if action == "rename":
+            if not name.strip() or len(name) > 64 or re.search(r"[\x00-\x1f\x7f-\x9f]", name):
+                raise ValueError("use a lane name of 1 to 64 printable characters")
+            row[5] = name
+            write_record(path, row)
+            print(f"Renamed saved lane to {name}.")
+        elif action == "delete":
+            path.unlink()
+            print("Deleted saved lane.")
+        else:
+            raise ValueError("unknown saved lane action")
 
 
 BOOKMARK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -216,21 +253,20 @@ def change_bookmark(root, name, target):
 def main():
     if sys.argv[1] == "bookmarks":
         root = Path(sys.argv[2])
-        if root.is_dir():
+        if root.is_dir() and not root.is_symlink():
             for path in sorted(root.iterdir()):
                 if BOOKMARK.fullmatch(path.name) and path.is_dir() and not path.is_symlink():
                     print(f"{path.name}\t{bookmark_revision(path)}")
         return
-    if sys.argv[1] in ("bookmark", "rename", "delete", "forget"):
+    if sys.argv[1] in ("bookmark", "rename", "delete", "record-manage"):
         try:
             action, root, name = sys.argv[1:4]
             if action == "bookmark":
                 save_bookmark(Path(root), name)
-            elif action == "forget":
-                forget(Path(root), name)
+            elif action == "record-manage":
+                manage_record(Path(root), *sys.argv[3:])
             else:
-                with (Path(root) / ".lock").open("a") as owner:
-                    flock(owner, LOCK_EX)
+                with locked(Path(root)):
                     change_bookmark(Path(root), name, sys.argv[4] if action == "rename" else None)
         except (OSError, ValueError) as error:
             sys.exit(f"pitwall: {error}")
@@ -243,6 +279,7 @@ def main():
     if operation == "checkpoint":
         checkpoint(directory, active, days, now, mode != "off")
         return
+    pending = set(os.environ.get("PITWALL_RESTORE_PENDING", "").splitlines())
     ordered = sorted(records(directory), key=lambda entry: (int(entry[1][8]), entry[2].st_mtime_ns), reverse=True)
     if "PITWALL_BOOKMARK_REVISION" in os.environ and directory.parent.name == "bookmarks":
         try:
@@ -253,7 +290,10 @@ def main():
         if expired(row, active, days, now):
             continue
         usable = row[1] in active or available(row)
-        if mode == "status":
+        if mode == "bookmark" and row[1] in active:
+            state = "starting" if row[1] in pending else "running"
+            print("\t".join(row[:9] + [state]))
+        elif mode in ("status", "bookmark"):
             print("\t".join(row[:9] + ["available" if usable else "unavailable"]))
         elif usable and mode != "unavailable" or not usable and mode == "unavailable":
             print("\t".join(row[:9]))
