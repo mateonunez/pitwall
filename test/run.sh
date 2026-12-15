@@ -524,6 +524,7 @@ eq "a fresh feature report includes unused actions" "$(feature_test features | a
   PITWALL_FEATURE_USAGE=off feature_use usage
   feature_use inbox
   feature_use 'unexpected private text'
+  feature_use Bad view
 )
 eq "feature time windows use UTC calendar days and opt-out stops new events" \
   "$(feature_test features | awk '$1 == "usage" { print $2, $3, $4 }')" "2 4 5"

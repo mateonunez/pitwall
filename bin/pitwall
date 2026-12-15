@@ -544,7 +544,7 @@ plugin_read() {
   done <<EOF
 $(manifest "$1")
 EOF
-  case $p_name in '' | *[!a-z0-9-]* | -*) echo "pitwall: $1: name must be lowercase letters, digits and dashes" >&2; return 1 ;; esac
+  valid_feature_id "$p_name" || { echo "pitwall: $1: name must be lowercase letters, digits and dashes" >&2; return 1; }
   case $p_run in '' | /* | *..*) echo "pitwall: $p_name: run must be a path inside the plugin" >&2; return 1 ;; esac
   [ -x "$1/$p_run" ] || { echo "pitwall: $p_name: $p_run is not an executable file" >&2; return 1; }
   if [ -n "$p_pitwall" ]; then
@@ -634,7 +634,7 @@ yes_to() { # yes_to <question> [--yes]
 }
 
 entry() { # entry <name> → $ent, the plugin's entry; fails on a name that is not one
-  case $1 in '' | *[!a-z0-9-]* | -*) echo "pitwall: no plugin called $1" >&2; return 1 ;; esac
+  valid_feature_id "$1" || { echo "pitwall: no plugin called $1" >&2; return 1; }
   ent="$PLUGINS/$1"
 }
 
