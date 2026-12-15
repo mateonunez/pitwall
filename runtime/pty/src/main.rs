@@ -11,8 +11,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod hooks;
+use hooks::{hook_event, is_session, turn_millis};
+use pitwall_core::{Acknowledgement, Effect, Lifecycle, Rejection, State};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -39,21 +42,9 @@ struct Request {
     literal: bool,
 }
 
-#[derive(Serialize)]
 struct Status {
-    state: &'static str,
-    session: String,
-    since: u64,
-    request: Option<String>,
-    result: Option<String>,
-    reviewed_at: Option<u64>,
-    unread: bool,
+    lifecycle: Lifecycle,
     favorite: bool,
-    exited: bool,
-    #[serde(skip)]
-    turn: String,
-    #[serde(skip)]
-    revision: u64,
 }
 
 fn now() -> u64 {
@@ -63,98 +54,26 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn is_session(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, ch)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                ch == b'-'
-            } else {
-                ch.is_ascii_hexdigit()
-            }
-        })
-}
-
 impl Status {
-    fn new(session: String) -> Self {
-        Self {
-            state: "live",
-            session,
-            since: now(),
-            request: None,
-            result: None,
-            reviewed_at: None,
-            unread: false,
-            favorite: false,
-            exited: false,
-            turn: String::new(),
-            revision: 0,
-        }
-    }
-
-    fn set_state(&mut self, state: &'static str) {
-        if self.state != state {
-            self.state = state;
-            self.since = now();
-        }
-        if state != "asking" {
-            self.request = None;
-        }
-    }
-
-    fn event(&mut self, request: &Request) -> bool {
-        if !is_session(&request.session) {
-            return false;
-        }
-        if request.event == "SessionStart" {
-            if self.session != request.session {
-                self.result = None;
-                self.unread = false;
-                self.reviewed_at = None;
-                self.turn.clear();
-                self.session.clone_from(&request.session);
-                self.set_state("idle");
-                return true;
-            }
-            if self.state == "live" {
-                self.set_state("idle");
-                return true;
-            }
-            return false;
-        }
-        if request.session != self.session {
-            return false;
-        }
-        if request.event == "UserPromptSubmit" {
-            self.turn.clone_from(&request.turn);
-            self.set_state("working");
-            return true;
-        }
-        if !self.turn.is_empty() && !request.turn.is_empty() && request.turn != self.turn {
-            return false;
-        }
-        match request.event.as_str() {
-            "PreToolUse" | "PostToolUse" if self.state == "asking" => self.set_state("working"),
-            "PermissionRequest" => {
-                self.set_state("asking");
-                self.revision += 1;
-                self.request = Some(format!("{}.{}", self.since, self.revision));
-            }
-            "Stop" if matches!(self.state, "working" | "asking") => {
-                self.set_state("done");
-                self.revision += 1;
-                self.result = Some(format!("{}:{}", self.since, self.revision));
-                self.unread = true;
-                self.reviewed_at = None;
-            }
-            "Interrupt" if matches!(self.state, "working" | "asking") => self.set_state("idle"),
-            _ => return false,
-        }
-        true
+    // Preserve the existing socket and status.json contract.
+    fn snapshot(&self) -> Value {
+        let lane = &self.lifecycle;
+        json!({
+            "state": lane.state().label(),
+            "session": lane.session(),
+            "since": lane.since(),
+            "request": lane.request(),
+            "result": lane.result(),
+            "reviewed_at": lane.reviewed_at(),
+            "unread": lane.unread(),
+            "favorite": self.favorite,
+            "exited": lane.state() == State::Gone,
+        })
     }
 
     fn persist(&self, path: &Path) -> Result<()> {
         let temp = path.with_extension("tmp");
-        fs::write(&temp, serde_json::to_vec(self)?)?;
+        fs::write(&temp, serde_json::to_vec(&self.snapshot())?)?;
         fs::rename(temp, path)?;
         Ok(())
     }
@@ -251,7 +170,7 @@ struct Host {
 impl Host {
     fn handle(&mut self, request: Request) -> Result<Value> {
         if !matches!(request.op.as_str(), "status" | "event")
-            && request.session != self.status.session
+            && request.session != self.status.lifecycle.session()
         {
             return Err("agent session changed".into());
         }
@@ -267,17 +186,30 @@ impl Host {
             .as_ref()
             .is_some_and(|(token, _)| *token == request.stream);
         match request.op.as_str() {
-            "status" => return Ok(serde_json::to_value(&self.status)?),
+            "status" => return Ok(self.status.snapshot()),
             "event" => {
-                let binding = (self.status.session.clone(), self.status.request.clone());
-                if self.status.event(&request) {
-                    if binding != (self.status.session.clone(), self.status.request.clone()) {
+                if let Some(event) =
+                    hook_event(&request.event).filter(|_| is_session(&request.session))
+                {
+                    let effect = self.status.lifecycle.apply(
+                        event,
+                        &request.session,
+                        &request.turn,
+                        turn_millis(&request.turn),
+                        now(),
+                    );
+                    if effect == Effect::RevokeAndPersist {
                         self.controller = None;
                     }
-                    self.status.persist(&self.path)?;
+                    if effect != Effect::Unchanged {
+                        self.status.persist(&self.path)?;
+                    }
                 }
             }
-            "attach" if request.request == self.status.request && request.stream.len() == 43 => {
+            "attach"
+                if request.request.as_deref() == self.status.lifecycle.request()
+                    && request.stream.len() == 43 =>
+            {
                 if self.controller.is_some() && !owns_terminal {
                     return Ok(json!({"busy": true}));
                 }
@@ -290,7 +222,7 @@ impl Host {
             }
             "takeover" => self.controller = None,
             "frame" | "input" | "resize" => {
-                if request.request != self.status.request || !owns_terminal {
+                if request.request.as_deref() != self.status.lifecycle.request() || !owns_terminal {
                     return Err("local terminal control changed".into());
                 }
                 self.controller = Some((request.stream, Instant::now() + CONTROL_LEASE));
@@ -334,17 +266,19 @@ impl Host {
                 self.status.favorite = request.favorite;
                 self.status.persist(&self.path)?;
             }
-            "read" | "review" if self.status.result.as_deref() == Some(request.result.as_str()) => {
-                if request.op == "read" && !self.status.unread {
-                    return Err("result already read".into());
-                }
-                self.status.unread = false;
-                if self.status.state == "done" {
-                    self.status.set_state("idle");
-                }
-                if request.op == "review" && self.status.reviewed_at.is_none() {
-                    self.status.reviewed_at = Some(now());
-                }
+            "read" | "review" => {
+                let action = if request.op == "read" {
+                    Acknowledgement::Read
+                } else {
+                    Acknowledgement::Review
+                };
+                self.status
+                    .lifecycle
+                    .acknowledge(action, &request.result, now())
+                    .map_err(|why| match why {
+                        Rejection::AlreadyRead => "result already read",
+                        Rejection::StaleResult => "invalid terminal action",
+                    })?;
                 self.status.persist(&self.path)?;
             }
             _ => return Err("invalid terminal action".into()),
@@ -405,7 +339,10 @@ fn serve(
         command.arg(prompt);
     }
     let mut host = Host {
-        status: Status::new(session.to_owned()),
+        status: Status {
+            lifecycle: Lifecycle::new(session.to_owned(), now()),
+            favorite: false,
+        },
         controller: None,
         path: status_path.to_owned(),
         writer: pair.master.take_writer()?,
@@ -476,8 +413,7 @@ fn serve(
     }
     shutdown.store(true, Ordering::Relaxed);
     let _ = output.join();
-    host.status.exited = true;
-    host.status.set_state("gone");
+    host.status.lifecycle.exit(now());
     host.status.persist(status_path)?;
     result
 }
@@ -546,5 +482,36 @@ fn main() -> Result<()> {
             hook(Path::new(socket), event, session, turn)
         }
         _ => Err("expected serve or event".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitwall_core::Event;
+
+    #[test]
+    fn replay_codex_hooks_through_core() {
+        let session = "018d0000-0000-7000-8000-000000000000";
+        let mut lane = Lifecycle::new(session.into(), 0);
+        let mut result = None;
+        for (i, line) in include_str!("../../../test/fixtures/codex-turns.txt")
+            .lines()
+            .enumerate()
+        {
+            let mut fields = line.split_whitespace();
+            let event = hook_event(fields.next().unwrap()).unwrap();
+            let turn = fields.next().unwrap();
+            let expected = fields.next().unwrap();
+            let effect = lane.apply(event, session, turn, turn_millis(turn), i as u64);
+            assert_eq!(lane.state().label(), expected, "{line}");
+            assert_eq!(lane.unread(), expected == "done", "{line}");
+            assert_eq!(lane.request().is_some(), expected == "asking", "{line}");
+            if event == Event::Stop && effect != Effect::Unchanged {
+                result = Some(lane.result().unwrap().to_owned());
+            }
+            assert_eq!(lane.result(), result.as_deref(), "{line}");
+            assert_eq!(lane.reviewed_at(), None);
+        }
     }
 }

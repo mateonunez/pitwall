@@ -19,6 +19,8 @@ lane_action_apply() (
     case $4 in asking | done) ;; *) return 1 ;; esac
     case $5:$6 in *[!0-9:.-]*) return 1 ;; esac
     revision="#{&&:#{==:$LANE_ACTION_SINCE,$5},#{==:$LANE_ACTION_VERSION,$6}}"
+    # A title can signal attention while work continues. Only hook requests accept shortcuts.
+    [ "$4" != asking ] || revision="#{&&:#{==:#{@pitwall_state},asking},$revision}"
     action_guard="#{&&:$action_guard,#{&&:#{==:#{E:@pitwall-state-fmt},$4},$revision}}"
   fi
   applied=$(tmux if-shell -F -t "$pane" "$action_guard" "$command; display-message -p yes" 2>/dev/null) || return 1

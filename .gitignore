@@ -2,3 +2,4 @@ __pycache__/
 .fake.*
 .env
 /runtime/pty/target/
+/runtime/core/target/

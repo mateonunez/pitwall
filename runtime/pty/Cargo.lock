@@ -108,10 +108,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pitwall-core"
+version = "0.1.0"
+
+[[package]]
 name = "pitwall-pty"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "pitwall-core",
  "portable-pty",
  "serde",
  "serde_json",

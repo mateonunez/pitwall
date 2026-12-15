@@ -469,7 +469,10 @@ python3 -I "$ROOT/test/mobile.py" || fail=1
 python3 -I "$ROOT/test/dashboard-fetch.py" || fail=1
 python3 -I "$ROOT/test/sessions.py" || fail=1
 if command -v cargo >/dev/null 2>&1; then
-  cargo build --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" --target-dir "$ROOT/runtime/pty/target" &&
+  cargo test --locked --manifest-path "$ROOT/runtime/core/Cargo.toml" &&
+    cargo test --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" &&
+    cargo build --locked --manifest-path "$ROOT/runtime/pty/Cargo.toml" --bins --example shadow --target-dir "$ROOT/runtime/pty/target" &&
+    python3 -I "$ROOT/test/shadow.py" "$ROOT/runtime/pty/target/debug/examples/shadow" &&
     python3 -I "$ROOT/test/pty.py" "$ROOT/runtime/pty/target/debug/pitwall-pty" || fail=1
 fi
 if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
@@ -690,6 +693,10 @@ hook "$CA" Stop '{"session_id":"unmatched"}'
 eq "an unmatched Stop leaves the live pane alone" "$($T display -p -t "$CA" '#{@pitwall_session} #{@pitwall_state}')" "cx-a working"
 
 codex_turn() { hook "$CA" "$1" "{\"session_id\":\"cx-a\",\"turn_id\":\"$2\"}"; }
+while read -r event turn expected; do
+  codex_turn "$event" "$turn"
+  eq "Codex $event on $turn preserves turn ordering" "$(state "$CA")" "$expected"
+done <"$ROOT/test/fixtures/codex-turns.txt"
 codex_turn UserPromptSubmit first
 codex_turn PermissionRequest first
 codex_turn Interrupt first
@@ -709,11 +716,25 @@ CODEX_TTY=$($T display -p -t "$CA" '#{pane_tty}')
 codex_title() { printf '\033]2;%s\007' "$1" > "$CODEX_TTY"; }
 codex_title '⠙ Ship the docs | proj'
 for _ in $(seq 1 15); do [ "$($T display -p -t "$CA" '#{@pitwall_codex_title_turn}')" = title-turn ] && break; sleep 0.1; done
+codex_title '[ ! ] Action Required | Ship the docs | proj'
+for _ in $(seq 1 15); do [ "$(state "$CA")" = asking ] && break; sleep 0.1; done
+eq "queued Codex questions take priority while the turn keeps working" "$(state "$CA") $($T display -p -t "$CA" '#{@pitwall_state}')" "asking working"
+title_ref=$(TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" ls | awk '$2 ~ /\/cxa$/ { print $1 }')
+eq "a title alone cannot authorize an answer key" \
+  "$(TMUX="$SOCK,0,0" "$ROOT/bin/pitwall" answer "$title_ref" 1 2>&1 | grep -c 'not asking')" 1
+codex_turn PostToolUse title-turn
+codex_title '[ . ] Action Required | Ship the docs | proj'
+eq "another tool event cannot hide Codex's pending questions" "$(state "$CA")" asking
+codex_title '⠙ Ship the docs | proj'
+for _ in $(seq 1 15); do [ "$(state "$CA")" = working ] && break; sleep 0.1; done
+eq "a Codex turn returns to Working after the questions are answered" "$(state "$CA")" working
 codex_title 'Ship the docs | proj'
 for _ in $(seq 1 15); do [ "$(state "$CA")" = done ] && break; sleep 0.1; done
 eq "Codex title returning to rest settles a turn that sent no terminal hook" "$(state "$CA")" done
 codex_turn PostToolUse title-turn
 eq "a late tool result cannot revive a turn settled by the title" "$(state "$CA")" done
+codex_turn Interrupt title-turn
+eq "a real interruption can still correct a provisional title finish" "$(state "$CA")" idle
 codex_turn UserPromptSubmit fourth
 codex_title 'Ship more docs | proj'
 eq "a plain title alone cannot settle an active Codex turn" "$(state "$CA")" working
@@ -738,6 +759,87 @@ echo "{\"session_id\":\"cl-1\",\"cwd\":\"$FAKE\"}" | TMUX="$SOCK,0,0" TMUX_PANE=
 eq "a Claude hook without tmux finds the one Claude in its directory" "$($T display -p -t "$CL" '#{@pitwall_state} #{@pitwall_name}')" "working $(basename "$FAKE")"
 echo '{"session_id":"cl-1","reason":"other"}' | TMUX="$SOCK,0,0" TMUX_PANE="$CL" "$ROOT/bin/pitwall-hook" SessionEnd claude; sleep 2.6
 eq "a session that ends while its agent runs on (a resume, a reaped session) is not gone" "$($T display -p -t "$CL" '#{@pitwall_state}')" working
+
+# Claude can display a parked job in a routed tab. Only the worker gets turn events.
+parked="$FAKE/claude"
+worker=01234567-aaaa-bbbb-cccc-000000000001
+mkdir -p "$parked/sessions" "$parked/jobs/01234567"
+echo '{}' >"$parked/jobs/01234567/state.json"
+other=$($T new-window -d -P -F '#{pane_id}' -t s: -n other -c "$FAKE" "exec $FAKE/2.1.327 300")
+hook "$other" SessionStart '{"session_id":"cl-2"}' claude
+owner_pid=$($T display -pt "$CL" '#{pane_pid}')
+owner_win=$($T display -pt "$CL" '#{window_id}')
+park_owner() {
+  printf '{"pid":%s,"kind":"interactive","sessionId":"cl-1","tmux":"before-move:%s.%s","status":"idle","parkedJobId":"%s"}' \
+    "$owner_pid" "$owner_win" "$CL" "$1" >"$parked/sessions/$owner_pid.json"
+}
+park_worker() {
+  printf '{"pid":%s,"kind":"bg","sessionId":"%s","status":"%s","statusUpdatedAt":%s000,"jobId":"01234567"}' \
+    "$$" "$worker" "$1" "$2" >"$parked/sessions/$$.json"
+}
+park_event() {
+  printf '{"session_id":"%s","cwd":"%s","background_tasks":[]}' "$worker" "$FAKE" |
+    CLAUDE_CONFIG_DIR="$parked" TMUX="$SOCK,0,0" TMUX_PANE='' "$ROOT/bin/pitwall-hook" "$1" claude
+}
+park_owner 01234567
+park_worker busy "$(date +%s)"
+$T set -pt "$CL" @pitwall_state idle \; set -pt "$CL" @pitwall_since 1
+parent_record="$XDG_STATE_HOME/pitwall/lanes/cl-1"
+saved_parent=$(cat "$parent_record")
+eq "the parked owner has a real recovery record" "$(cut -f2 "$parent_record")" cl-1
+CLAUDE_CONFIG_DIR="$parked" TMUX="$SOCK,0,0" sh -c 'DIR=$1; HOOK=$1/bin/pitwall-hook; . "$DIR/lib/pitwall-preview.sh"; reconcile_claude_jobs' sh "$ROOT"
+eq "routing recovers a busy parked job despite two agents sharing the directory" "$(state "$CL") $(state "$other")" "working idle"
+park_event PermissionRequest
+park_event ParkedStatus
+eq "a busy worker cannot hide an approval" "$(state "$CL")" asking
+park_event PostToolUse
+eq "a parked tool resumes the same lane" "$(state "$CL")" working
+park_event Stop
+eq "a parked completion keeps the owner's conversation and restore record" \
+  "$($T display -pt "$CL" '#{@pitwall_state} #{@pitwall_session}') $(cat "$parent_record")" "done cl-1 $saved_parent"
+park_event UserPromptSubmit
+eq "a parked turn starts again without a pane hint" "$(state "$CL")" working
+park_worker idle 1
+park_event ParkedStatus
+eq "a stale worker status cannot settle newer work" "$(state "$CL")" working
+$T set -pt "$CL" @pitwall_since 1
+park_worker idle "$(date +%s)"
+park_event ParkedStatus
+eq "a missed worker completion becomes unread" "$(state "$CL")" done
+park_event UserPromptSubmit
+$T set -pt "$CL" @pitwall_since 1
+park_worker shell "$(date +%s)"
+park_event ParkedStatus
+eq "a background shell alone does not keep a parked turn working" "$(state "$CL")" done
+park_event UserPromptSubmit
+worker_log="$FAKE/worker log.jsonl"
+parent_log="$FAKE/parent.jsonl"
+$T set -pt "$CL" @pitwall_transcript "$parent_log"
+printf '{"session_id":"%s","transcript_path":"%s","background_tasks":[{"id":"job-1","type":"shell","status":"running","command":"gh run watch 123"}]}' "$worker" "$worker_log" |
+  CLAUDE_CONFIG_DIR="$parked" TMUX="$SOCK,0,0" TMUX_PANE='' "$ROOT/bin/pitwall-hook" Stop claude
+park_reconcile() {
+  TMUX="$SOCK,0,0" sh -c 'DIR=$1; TAB=$(printf "\t"); feature_use() { :; }; . "$DIR/lib/pitwall-preview.sh"; reconcile_monitors "$2"' sh "$ROOT" "$owner_win"
+}
+park_finished() {
+  printf '%s\n' '{"type":"queue-operation","operation":"enqueue","sessionId":"'"$1"'","content":"<task-notification>\n<task-id>job-1</task-id>\n<status>completed</status>\n</task-notification>"}'
+}
+park_finished wrong-session >"$worker_log"
+park_reconcile
+eq "a foreign notification cannot finish a parked watch" "$($T display -pt "$CL" '#{@pitwall_monitors}')" 1
+park_finished "$worker" >>"$worker_log"
+park_reconcile
+eq "a parked watch ends on the worker transcript and preserves the parent" \
+  "$($T display -pt "$CL" '#{@pitwall_monitors} #{@pitwall_session} #{@pitwall_transcript}')" "0 cl-1 $parent_log"
+other_pid=$($T display -pt "$other" '#{pane_pid}')
+printf '{"pid":%s,"kind":"interactive","sessionId":"cl-2","status":"idle","parkedJobId":"01234567"}' \
+  "$other_pid" >"$parked/sessions/$other_pid.json"
+park_event PreToolUse
+eq "two owners of a worker are ambiguous" "$(state "$CL") $(state "$other")" "done idle"
+rm "$parked/sessions/$other_pid.json"
+$T kill-pane -t "$other"
+park_owner 98765432
+park_event PreToolUse
+eq "a detached worker cannot take over the last agent in its directory" "$($T display -pt "$CL" '#{@pitwall_state} #{@pitwall_session}')" "done cl-1"
 OC=$($T new-window -d -P -F '#{pane_id}' -t s: -n oc -c "$FAKE" "exec $FAKE/opencode 300"); sleep 0.3
 eq "other agents are lanes before any hook, opencode here" "$($T display -p -t "$OC" '#{E:@pitwall-state-fmt}')" idle
 $T kill-pane -t "$CA" \; kill-pane -t "$CB" \; kill-pane -t "$CL" \; kill-pane -t "$OC"
