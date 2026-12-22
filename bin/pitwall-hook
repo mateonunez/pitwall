@@ -267,8 +267,16 @@ if [ "$state" = asking ]; then
   [ -z "$stored_turn" ] || [ -n "$turn" ] || exit 0
   [ "$current" != gone ] || exit 0
 fi
+repair=''
 if [ -n "$worker" ]; then
-  [ "$stored:$win" = "$sid:$owner_win" ] || exit 0
+  [ "$win" = "$owner_win" ] || exit 0
+  if [ "$stored" != "$sid" ]; then
+    # Only workspace reconciliation can prove the foreground attachment on this TTY.
+    [ "$event:$job_status" = ParkedStatus:busy ] && [ "${3:-}" = "$sid:$win:$TMUX_PANE:$stored:$since" ] || exit 0
+    case $stored in '' | *[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    repair=$stored
+    stored=$sid
+  fi
   case $current in idle | "done" | asking | working) ;; *) exit 0 ;; esac
   CWD=$pane_cwd
   if [ "$event" = ParkedStatus ]; then
@@ -505,7 +513,7 @@ if [ -n "$turn$settle_working$worker" ] || [ "$state" = asking ] || [ "$event" =
   # The snapshot can change while this hook runs. Compare and write in the tmux server.
   case ${TMUX_PANE#%} in '' | *[!0-9]*) exit 0 ;; esac
   case $sid:$since:${stored_turn#[+!]}:${next_turn#[+!]} in *[!A-Za-z0-9:_.-]*) exit 0 ;; esac
-  guard="#{&&:#{==:#{@pitwall_session},$sid},#{==:#{@pitwall_turn},$stored_turn}}"
+  guard="#{&&:#{==:#{@pitwall_session},${repair:-$sid}},#{==:#{@pitwall_turn},$stored_turn}}"
   if [ "$state" = asking ]; then
     case $old_request:$old_foreground in *[!0-9:.-]*) exit 0 ;; esac
     case $current in ''|idle|working|asking|done) ;; *) exit 0 ;; esac
@@ -595,6 +603,10 @@ fi
 if [ -n "$guard" ]; then
   if [ -n "$worker" ]; then
     activity="set -p -t $TMUX_PANE @pitwall_claude_job '$worker'; "
+    if [ -n "$repair" ]; then
+      guard="#{&&:$guard,#{==:#{b:@pitwall_transcript},$repair.jsonl}}"
+      activity="${activity}set -p -t $TMUX_PANE @pitwall_session '$sid'; set -pF -t $TMUX_PANE @pitwall_transcript '#{d:@pitwall_transcript}/$sid.jsonl'; "
+    fi
     [ -z "$foreground_generation" ] || activity="${activity}set -pF -t $TMUX_PANE @pitwall_claude_foreground '$foreground_generation'; set -pu -t $TMUX_PANE @pitwall_claude_finished; set -pu -t $TMUX_PANE @pitwall_delegate_ids; "
   fi
   [ -z "$review_generation" ] || activity="${activity}set -pF -t $TMUX_PANE @pitwall_review_generation '$review_generation'; set -p -t $TMUX_PANE @pitwall_result_since $now; set -pF -t $TMUX_PANE @pitwall_result_session '#{@pitwall_session}'; set -p -t $TMUX_PANE @pitwall_result_outcome $result_outcome; set -pu -t $TMUX_PANE @pitwall_result_reviewed; "

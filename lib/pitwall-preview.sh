@@ -147,10 +147,10 @@ reconcile_monitors() (
 reconcile_claude_jobs() (
   [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/jobs" ] || return 0
   tmux list-panes -a -f '#{&&:#{==:#{@pitwall_harness},claude},#{?pane_dead,0,1}}' \
-    -F '#{@pitwall_session} #{window_id} #{pane_id} #{@pitwall_state} #{@pitwall_since}' 2>/dev/null |
+    -F '#{@pitwall_session} #{window_id} #{pane_id} #{@pitwall_state} #{@pitwall_since} #{pane_tty} #{?#{@pitwall_transcript},#{@pitwall_transcript},-}' 2>/dev/null |
     python3 -I "$DIR/lib/pitwall_claude.py" 2>/dev/null |
-    while read -r job; do
-      printf '{"session_id":"%s"}' "$job" | TMUX_PANE='' "$HOOK" ParkedStatus claude
+    while read -r job attachment; do
+      printf '{"session_id":"%s"}' "$job" | TMUX_PANE='' "$HOOK" ParkedStatus claude "$attachment"
     done
 )
 
