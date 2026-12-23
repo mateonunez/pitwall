@@ -28,7 +28,8 @@ jobs:
         run: test/run.sh
 
   island:
-    runs-on: macos-15
+    # Keep release checks on Apple silicon and avoid the same runner queue for pull requests.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
         with:

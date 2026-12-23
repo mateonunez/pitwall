@@ -822,8 +822,33 @@ $T set -pt "$CL" @pitwall_state idle \; set -pt "$CL" @pitwall_since 1
 parent_record="$XDG_STATE_HOME/pitwall/lanes/cl-1"
 saved_parent=$(cat "$parent_record")
 eq "the parked owner has a real recovery record" "$(cut -f2 "$parent_record")" cl-1
-CLAUDE_CONFIG_DIR="$parked" TMUX="$SOCK,0,0" sh -c 'DIR=$1; HOOK=$1/bin/pitwall-hook; . "$DIR/lib/pitwall-preview.sh"; reconcile_claude_jobs' sh "$ROOT"
+park_route() {
+  CLAUDE_CONFIG_DIR="$parked" TMUX="$SOCK,0,0" sh -c 'DIR=$1; HOOK=$1/bin/pitwall-hook; . "$DIR/lib/pitwall-preview.sh"; reconcile_claude_jobs' sh "$ROOT"
+}
+park_route
 eq "routing recovers a busy parked job despite two agents sharing the directory" "$(state "$CL") $(state "$other")" "working idle"
+# Transferring a turn to a job can leave a temporary session on the pane.
+$T set -pt "$CL" @pitwall_session temporary \; set -pt "$CL" @pitwall_transcript "$FAKE/temporary.jsonl" \; \
+  set -pt "$CL" @pitwall_state idle \; set -pt "$CL" @pitwall_since 1 \; set -pu -t "$CL" @pitwall_claude_job
+cat >"$parked/ps" <<'EOF'
+#!/bin/sh
+[ "$2" = "$OWNER_TTY" ] || exit 1
+echo "$OWNER_PID 42 claude --resume"
+echo "42 42 /usr/local/bin/claude attach $ATTACH_JOB"
+EOF
+chmod +x "$parked/ps"
+attached_route() {
+  PATH="$parked:$PATH" OWNER_TTY="$($T display -pt "$CL" '#{pane_tty}')" OWNER_PID="$owner_pid" ATTACH_JOB="$1" park_route
+}
+touch "$FAKE/cl-1.jsonl" "$FAKE/temporary.jsonl"
+attached_route 01234567
+eq "a session with its own transcript is never replaced" "$($T display -pt "$CL" '#{@pitwall_session}')" temporary
+rm "$FAKE/temporary.jsonl"
+attached_route deadbeef
+eq "a different attached job cannot replace a pane session" "$($T display -pt "$CL" '#{@pitwall_state} #{@pitwall_session}')" "idle temporary"
+attached_route 01234567
+eq "the foreground attachment recovers the busy owner and its transcript" \
+  "$($T display -pt "$CL" '#{@pitwall_state} #{@pitwall_session} #{@pitwall_transcript}')" "working cl-1 $FAKE/cl-1.jsonl"
 park_event PermissionRequest
 park_event ParkedStatus
 eq "a busy worker cannot hide an approval" "$(state "$CL")" asking
@@ -906,8 +931,8 @@ $T kill-pane -t "$HA" \; kill-pane -t "$HB"
 # A window moving out leaves no gap (tmux renumbers only on close), even when moved by hand; records follow.
 $T set -g renumber-windows on \; new-session -d -s r -n ra \; new-window -d -t r:1 -n rb \; new-window -d -t r:2 -n rc
 $T set -p -t r:rc @pitwall_session s-rc \; set -p -t r:ra @pitwall_session s-ra
-printf 'claude\ts-rc\t/tmp\tr\t2\trc\t0\t1\t1\n' >"$XDG_STATE_HOME/pitwall/lanes/s-rc"
-printf 'claude\ts-ra\t/tmp\tr\t0\tra\t0\t1\t1\n' >"$XDG_STATE_HOME/pitwall/lanes/s-ra"
+printf 'claude\ts-rc\t/tmp\tr\t2\trc\t0\t1\t%s\n' "$now" >"$XDG_STATE_HOME/pitwall/lanes/s-rc"
+printf 'claude\ts-ra\t/tmp\tr\t0\tra\t0\t1\t%s\n' "$now" >"$XDG_STATE_HOME/pitwall/lanes/s-ra"
 $T move-window -d -s r:ra -t '=s:'
 i=0; until [ "$($T list-windows -t '=r' -F '#I' | tr '\n' ' ')" = "0 1 " ] || [ $i -ge 30 ]; do sleep 0.1; i=$((i + 1)); done
 sleep 0.2
