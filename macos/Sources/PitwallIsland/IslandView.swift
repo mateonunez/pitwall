@@ -248,7 +248,7 @@ struct IslandView: View {
         var stops: [Focus]
         if model.restoreCandidate != nil {
             stops = [.cancelRestore]
-            if snapshot?.server != nil, !model.opening { stops.append(.resume) }
+            if model.canResumeSelection { stops.append(.resume) }
         } else {
             // Arrow keys navigate the result list. Tab enters or leaves it in one step.
             stops = [.search]
@@ -285,7 +285,7 @@ struct IslandView: View {
         case .collapse: toggle()
         case .cancelRestore: model.restoreCandidate = nil
         case .resume:
-            if let lane = model.restoreCandidate, snapshot?.server != nil, !model.opening { resume(lane) }
+            if let lane = model.restoreCandidate, model.canResumeSelection { resume(lane) }
         }
     }
 
@@ -358,7 +358,9 @@ struct IslandView: View {
 
     private var emptyMessage: String {
         if model.scope.showsSaved {
-            if snapshot?.server == nil { return "No tmux server. Start tmux, then refresh." }
+            if model.scope == .recover, snapshot?.server == nil {
+                return "No tmux server. Start tmux, then refresh."
+            }
             if model.readingRecovery { return "Reading recovery records…" }
             if case .failure(let error) = model.recovery { return error.localizedDescription }
         } else {
@@ -444,7 +446,7 @@ struct IslandView: View {
             heading("Resume \(lane.window)?")
             Text(lane.folder).font(mono(10)).foregroundStyle(path).lineLimit(1).truncationMode(.middle)
                 .help(lane.folder)
-            if snapshot?.server == nil { placeholder("Start tmux to resume this lane.") }
+            if lane.backend == "tmux", snapshot?.server == nil { placeholder("Start tmux to resume this lane.") }
             HStack {
                 Spacer()
                 Button("Cancel") { activate(.cancelRestore) }
@@ -453,7 +455,7 @@ struct IslandView: View {
                 Button("Resume") { activate(.resume) }
                     .focusable()
                     .focused($focus, equals: .resume)
-                    .disabled(snapshot?.server == nil || model.opening)
+                    .disabled(!model.canResumeSelection)
             }
             .font(mono(11))
             .controlSize(.small)
@@ -564,7 +566,7 @@ struct IslandView: View {
             } else {
                 HStack(spacing: 11) {
                     if model.restoreCandidate != nil {
-                        if snapshot?.server != nil { hint("⌘↵", "resume") }
+                        if model.canResumeSelection { hint("⌘↵", "resume") }
                     } else if !model.results.isEmpty {
                         hint("⌃\(model.navigationLayout.down)/\(model.navigationLayout.up)", "move")
                         hint("↵", model.scope.showsSaved ? "review" : "open")

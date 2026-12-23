@@ -203,8 +203,9 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func loadRecovery() {
-        guard !model.readingRecovery, let server = model.snapshot?.server else { return }
+        let server = model.snapshot?.server
         let scope = model.scope
+        guard !model.readingRecovery, scope == .archive || server != nil else { return }
         model.recovery = nil
         model.readingRecovery = true
         let pitwall = pitwall
@@ -227,8 +228,8 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func resume(_ lane: SavedLane) {
-        guard !model.opening, lane == model.restoreCandidate else { return }
-        guard lane.server == model.snapshot?.server else {
+        guard model.canResumeSelection, lane == model.restoreCandidate else { return }
+        guard lane.archiveID != nil || lane.server == model.snapshot?.server else {
             model.restoreCandidate = nil
             model.jumpError = "The tmux server changed. Refresh before resuming."
             loadRecovery()
@@ -461,6 +462,11 @@ final class IslandApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func jump(to item: WorkspaceItem?, on server: String?) {
         guard !model.opening else { return }
         if case .saved(let lane) = item {
+            guard lane.available else {
+                model.restoreCandidate = nil
+                model.jumpError = "This lane’s terminal backend is unavailable."
+                return
+            }
             model.restoreCandidate = lane
             model.jumpError = nil
             model.recoveryNotice = nil
@@ -592,7 +598,7 @@ final class IslandModel: ObservableObject {
         func includes(_ item: WorkspaceItem) -> Bool {
             switch self {
             case .all, .recover, .archive: true
-            case .needsYou: item.lane?.state == "asking"
+            case .needsYou: item.lane?.needsAttention == true
             case .review: item.lane?.isUnread == true
             }
         }
@@ -618,6 +624,11 @@ final class IslandModel: ObservableObject {
     @Published var readingRecovery = false
     @Published var recovery: Result<[SavedLane], Error>?
     @Published var restoreCandidate: SavedLane?
+
+    var canResumeSelection: Bool {
+        guard let lane = restoreCandidate, lane.available, !opening else { return false }
+        return lane.backend == "pty" || snapshot?.server != nil
+    }
     @Published var recoveryNotice: String?
     @Published var controlFocused = false
     let focusSteps = PassthroughSubject<Bool, Never>()

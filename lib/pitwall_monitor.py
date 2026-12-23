@@ -50,23 +50,34 @@ def finished(path, session, ids):
 def main():
     seen = set()
     for line in sys.stdin:
-        row = line.rstrip("\n").split("\t", 5)
-        if len(row) != 6:
+        row = line.rstrip("\n").split("\t", 6)
+        if len(row) != 7:
             continue
-        pane, session, total, shell, tracked, path = row
+        pane, session, total, shell, tracked, source, path = row
         if pane in seen or not re.fullmatch(r"%\d+", pane) or not IDENTITY.fullmatch(session):
             continue
         tasks = [token for token in tracked.split("+") if re.fullmatch(rf"[ms]\.{TASK_ID}", token)]
         if not tasks or "+".join(tasks) != tracked or not total.isdigit() or not shell.isdigit():
             continue
+        producer = session
+        if source != "-":
+            producer, _, encoded = source.partition("/")
+            if not IDENTITY.fullmatch(producer) or not re.fullmatch(r"(?:[a-f0-9]{2})+", encoded):
+                continue
+            try:
+                path = bytes.fromhex(encoded).decode()
+            except ValueError:
+                continue
+            if "\x00" in path:
+                continue
         seen.add(pane)
-        ended = finished(path, session, {token[2:] for token in tasks})
+        ended = finished(path, producer, {token[2:] for token in tasks})
         if not ended:
             continue
         remaining = "+".join(token for token in tasks if token[2:] not in ended) or "-"
         shell_left = max(0, int(shell) - sum(token[0] == "s" and token[2:] in ended for token in tasks))
         native_left = max(0, int(total) - int(shell) - sum(token[0] == "m" and token[2:] in ended for token in tasks))
-        print(pane, session, total, shell, tracked, shell_left + native_left, shell_left, remaining)
+        print(pane, session, total, shell, tracked, source, shell_left + native_left, shell_left, remaining)
 
 
 if __name__ == "__main__":

@@ -108,6 +108,10 @@
               <h2 class="section-title" id="idle-title"><span id="idle-count"></span></h2>
               <ul id="idle" class="lanes"></ul>
             </section>
+            <section class="lane-section" id="ended-section" aria-labelledby="ended-title" hidden>
+              <h2 class="section-title" id="ended-title"><span id="ended-count"></span></h2>
+              <ul id="ended" class="lanes"></ul>
+            </section>
           </section>
           <aside id="limits" class="usage-panel" aria-labelledby="limits-title" hidden>
             <header class="usage-heading">
@@ -224,6 +228,15 @@
           <label for="bookmark-name">Bookmark name</label>
           <div class="search"><input id="bookmark-name" autocomplete="off" required maxlength="64"></div>
           <footer class="dialog-actions"><button id="bookmark-save" class="control control-solid" type="submit">Bookmark all lanes</button></footer>
+        </form>
+        <form id="bookmark-edit" class="agent-create" hidden>
+          <label for="bookmark-new-name">Bookmark name</label>
+          <div class="search"><input id="bookmark-new-name" autocomplete="off" required maxlength="64"></div>
+          <footer class="dialog-actions">
+            <button type="button" class="control control-quiet" id="bookmark-delete">Delete…</button>
+            <button type="button" class="control" id="bookmark-back">Cancel</button>
+            <button type="submit" class="control control-solid" id="bookmark-rename">Rename</button>
+          </footer>
         </form>
         <form id="bookmark-confirm" class="dialog-actions" hidden>
           <button id="bookmark-cancel" class="control" type="button">Cancel</button>
@@ -382,12 +395,19 @@
               <div id="launch-picker"></div>
               <p class="metadata project-path" id="launch-project-path" hidden></p>
             </div>
+            <div class="launch-field" id="launch-runtime-field" hidden>
+              <label for="launch-runtime">Terminal</label>
+              <div class="select-field">
+                <select id="launch-runtime"></select>
+                <span class="chevron" aria-hidden="true"></span>
+              </div>
+            </div>
             <fieldset class="launch-field launch-agents">
               <legend>Agent</legend>
               <div class="agent-options" id="launch-agent"></div>
             </fieldset>
             <div class="launch-field">
-              <label class="launch-draft-label" for="launch-prompt">First prompt <span class="metadata">Optional</span></label>
+              <label class="launch-draft-label" for="launch-prompt"><span id="launch-prompt-label">Prompt draft</span> <span class="metadata">Optional</span></label>
               <textarea id="launch-prompt" rows="3" maxlength="4096" placeholder="What should the agent work on?"></textarea>
             </div>
           </div>

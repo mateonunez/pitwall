@@ -3,7 +3,7 @@ import { AppState, Keyboard, Pressable, SectionList, StyleSheet, Text, TextInput
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import {
-  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, themes,
+  emptyLanesMessage, findLanes, laneContext, laneFilters, laneGroups, lanePresentation, lanesInGroup, metrics, sourceNotice, themes,
 } from '../../mobile/design.mjs';
 import { watchWorkspace } from './workspace.mjs';
 
@@ -60,9 +60,13 @@ function Dashboard() {
   }, []);
 
   if (screen) {
-    const uri = screen.view === 'terminal'
-      ? `${origin}/?view=terminal&lane=${encodeURIComponent(screen.lane)}${previewOnReturn ? '&mode=preview' : ''}`
-      : `${origin}/?view=${screen.view}`;
+    const query = new URLSearchParams({ view: screen.view });
+    if (screen.view === 'terminal') {
+      query.set('lane', screen.lane);
+      if (screen.conversation !== undefined) query.set('conversation', screen.conversation);
+      if (previewOnReturn) query.set('mode', 'preview');
+    }
+    const uri = `${origin}/?${query}`;
     return (
       <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
         <Pressable
@@ -83,10 +87,10 @@ function Dashboard() {
               if (nativeEvent.data === `close-${screen.view}`) {
                 setScreen(undefined);
               } else if (screen.view === 'recovery' || screen.view === 'launch' || screen.view === 'review') {
-                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+)$/.exec(nativeEvent.data);
+                const link = /^open-(recovery|launch|review)-terminal:(%[0-9]+,[0-9]+:[0-9]+,[0-9]+|pty-[a-f0-9]{32})(?::([a-f0-9]{64}|))?$/.exec(nativeEvent.data);
                 if (link?.[1] === screen.view) {
                   setPreviewOnReturn(true);
-                  setScreen({ view: 'terminal', lane: link[2] });
+                  setScreen({ view: 'terminal', lane: link[2], conversation: link[3] });
                 }
               }
             }}
@@ -111,12 +115,13 @@ function Dashboard() {
     ] : []),
   ];
   const matches = findLanes(lanes, query, filter);
-  const sections = Object.entries(laneGroups).map(([key, { label, states }]) => ({
+  const sections = Object.entries(laneGroups).map(([key, { label }]) => ({
     key,
     title: label,
-    data: lanesInGroup(matches, states),
+    data: lanesInGroup(matches, key, filter),
   })).filter((section) => section.data.length);
-  const statusColor = online === null ? theme.muted : online ? theme.success : theme.brandText;
+  const notice = sourceNotice(snapshot?.sources);
+  const statusColor = online === null ? theme.muted : online && !notice ? theme.success : theme.brandText;
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]}>
@@ -174,7 +179,7 @@ function Dashboard() {
                   : online === null
                     ? 'Connecting'
                     : online
-                      ? 'Live'
+                      ? notice || 'Live'
                       : 'Mac unavailable'}
               </Text>
             </View>
@@ -244,7 +249,7 @@ function Dashboard() {
               disabled={!item.terminal}
               onPress={() => {
                 setPreviewOnReturn(false);
-                showScreen({ view: 'terminal', lane: item.terminal });
+                showScreen({ view: 'terminal', lane: item.terminal, conversation: item.conversation ?? '' });
               }}
               style={({ pressed }) => [
                 styles.lane, ...edge, {

@@ -11,6 +11,7 @@ export function createReceiptStore(embedded, browser = window) {
       const [target, entry] = pair;
       if (typeof target === 'string' && typeof entry?.request === 'string' && /^[a-f0-9-]{36}$/.test(entry.request)) {
         entries.set(target, { request: entry.request, name: typeof entry.name === 'string' ? entry.name : '' });
+        if (entry.kind === 'restore') entries.get(target).kind = 'restore';
         if (entry.dispatched === true) entries.get(target).dispatched = true;
       }
     }

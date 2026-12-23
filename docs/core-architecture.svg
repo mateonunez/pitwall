@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1032" viewBox="0 0 1120 1032" role="img" aria-labelledby="title description">
+  <title id="title">Pitwall core target architecture</title>
+  <desc id="description">Native agent events and legacy tmux observations feed one Pitwall core. The core resolves conversation identity, lifecycle, review and recovery. CLI, tmux dashboard, Island, web and iPhone read snapshots and request actions. The core routes actions to an owning tmux terminal or native agent adapter and receives their outcomes.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1L8 5L1 9" fill="none" stroke="#766e60" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      svg { font-family: Helvetica, Arial, sans-serif }
+      .title { fill: #191816; font-size: 58px; font-weight: 700 }
+      .subtitle { fill: #534c42; font-size: 24px }
+      .card { fill: #fffdfa; stroke: #ded8ce; stroke-width: 1.5 }
+      .label { fill: #695b46; font-size: 16px; font-weight: 700; letter-spacing: 1.7px }
+      .name { fill: #191816; font-size: 29px; font-weight: 700 }
+      .body { fill: #534c42; font-size: 21px }
+      .edge { fill: none; stroke: #766e60; stroke-width: 2; marker-end: url(#arrow) }
+      .route { fill: #534c42; font-size: 17px; font-weight: 700; text-anchor: middle }
+      .core-name { fill: #fffcf6; font-size: 40px; font-weight: 700 }
+      .core-body { fill: #eee5d7; font-size: 23px }
+    </style>
+  </defs>
+  <rect width="1120" height="1032" rx="28" fill="#f5f2ed"/>
+  <path d="m58 49 9 10-9 10" fill="none" stroke="#915002" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text class="label" x="83" y="65">TARGET ARCHITECTURE</text>
+  <text class="title" x="55" y="124">Pitwall core</text>
+  <text class="subtitle" x="57" y="159">Session identity and state across terminal backends and interfaces.</text>
+
+  <g transform="translate(56 196)">
+    <rect class="card" width="488" height="138" rx="16"/>
+    <text class="label" x="24" y="34">AGENT SOURCES</text>
+    <text class="name" x="24" y="76">Native agent events</text>
+    <text class="body" x="24" y="110">Codex, Claude Code and Hermes</text>
+  </g>
+  <g transform="translate(576 196)">
+    <rect class="card" width="488" height="138" rx="16"/>
+    <text class="label" x="24" y="34">COMPATIBILITY SOURCE</text>
+    <text class="name" x="24" y="76">tmux pane observations</text>
+    <text class="body" x="24" y="110">Existing lane state during migration</text>
+  </g>
+
+  <path class="edge" d="M300 334V419"/>
+  <path class="edge" d="M820 334V419"/>
+  <rect x="215" y="359" width="170" height="30" rx="8" fill="#f5f2ed"/>
+  <rect x="726" y="359" width="188" height="30" rx="8" fill="#f5f2ed"/>
+  <text class="route" x="300" y="380">Lifecycle events</text>
+  <text class="route" x="820" y="380">Lane snapshots</text>
+
+  <g transform="translate(56 420)">
+    <rect width="1008" height="206" rx="20" fill="#22201d"/>
+    <text x="30" y="38" fill="#fcc66e" font-size="16" font-weight="700" letter-spacing="1.7">PITWALL CORE</text>
+    <text class="core-name" x="30" y="90">Shared session model</text>
+    <path d="M30 114H978" stroke="#60584e"/>
+    <text class="core-body" x="30" y="153">Conversation identity</text>
+    <text class="core-body" x="30" y="184">Lifecycle and pending requests</text>
+    <text class="core-body" x="545" y="153">Results and review</text>
+    <text class="core-body" x="545" y="184">Bookmarks and recovery</text>
+  </g>
+
+  <path class="edge" d="M210 627V720"/>
+  <path class="edge" d="M390 721V626"/>
+  <path class="edge" d="M730 627V720"/>
+  <path class="edge" d="M910 721V626"/>
+  <rect x="153" y="657" width="114" height="30" rx="8" fill="#f5f2ed"/>
+  <rect x="334" y="657" width="112" height="30" rx="8" fill="#f5f2ed"/>
+  <rect x="678" y="657" width="104" height="30" rx="8" fill="#f5f2ed"/>
+  <rect x="858" y="657" width="104" height="30" rx="8" fill="#f5f2ed"/>
+  <text class="route" x="210" y="678">Snapshots</text>
+  <text class="route" x="390" y="678">Requests</text>
+  <text class="route" x="730" y="678">Dispatch</text>
+  <text class="route" x="910" y="678">Outcomes</text>
+
+  <g transform="translate(56 721)">
+    <rect class="card" width="488" height="180" rx="16"/>
+    <text class="name" x="24" y="53">Interfaces</text>
+    <text class="body" x="24" y="99">CLI, tmux dashboard and Island</text>
+    <text class="body" x="24" y="132">Web and iPhone</text>
+  </g>
+  <g transform="translate(576 721)">
+    <rect class="card" width="488" height="180" rx="16"/>
+    <text class="name" x="24" y="53">Execution adapters</text>
+    <text class="body" x="24" y="99">tmux terminal and input</text>
+    <text class="body" x="24" y="132">Native session actions and deep links</text>
+  </g>
+
+  <path d="M56 938H1064" stroke="#d3cbc0" stroke-width="1.5"/>
+  <text class="label" x="56" y="978">FIRST PROOF</text>
+  <text class="body" x="213" y="978">One Codex session outside tmux, with live state in the CLI and web.</text>
+</svg>
